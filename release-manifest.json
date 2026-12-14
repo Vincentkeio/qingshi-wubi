@@ -1,22 +1,26 @@
 {
-  "version": "2.0.1",
+  "version": "2.1.0",
+  "status": "stable",
   "installer": {
     "name": "QingshiSetup.exe",
-    "size": 26073579,
-    "sha256": "4e08986b989cbcb46044cb1555ae717ba528402c1d102601e371844d51b21594"
+    "size": 24019354,
+    "sha256": "c7cbb5b924bd7a9f273493d054071dc4da1140cb6626173fe5576b29e0d443d8"
   },
   "settings": {
-    "size": 2236701,
-    "sha256": "d2282b0040ec72ebbd0d62f89cdf3dae63b64bff66f05bb7ab799224d0be2188"
+    "size": 2246230,
+    "sha256": "b90ef3d7dd26900dbc68c12e6a2a4a6d1b18d6245c2ac9d23a5252b9e0851bf6"
   },
   "changes": [
-    "符号直接上屏选项默认开启，可恢复符号候选",
-    "升级时默认设置立即生效并保留用户选择"
+    "重新布局原生设置中心，支持键盘导航、未保存提示和窗口缩放后的滚动位置校正",
+    "九套候选窗主题可直接对比，预览随字体、字号、圆角和排布变化",
+    "词条和编码合并编辑，应用时保存并检测外部修改，避免无关的服务重启",
+    "无有效词条时保留原码表，部署失败可重试"
   ],
   "validation": {
-    "automated_tests": "64 passed",
-    "payload_checksums": "130 passed",
-    "rime_deployment": "three schemas, both modes passed",
-    "installation": "2.0.1 package not installed for live verification"
+    "automated_tests": "74 passed",
+    "payload_checksums": "87 passed",
+    "packaged_ui": "Verified settings startup via --wizard and the installer and uninstaller preview windows.",
+    "engine_and_data": "Tray update check rebuilt with product version 2.1.0. All other runtime files outside settings and all dictionaries match v2.0.3.",
+    "installation": "No live installation or IME activation tested."
   }
 }

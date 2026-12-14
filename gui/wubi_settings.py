@@ -28,7 +28,7 @@ except ImportError:
     yaml = None
 
 APP_NAME = "青石五笔输入法"
-APP_VER = "2.0.1"
+from qingshi_version import VERSION as APP_VER
 from app_paths import user_directory, runtime_directories
 RIME_DIR = user_directory()
 WEASEL_CANDIDATES = runtime_directories()
@@ -274,6 +274,39 @@ class RimeConfig:
             return True
         except Exception:
             return False
+
+    # ---- 数字后的标点（Rime 自带的 punctuator/digit_separators）----
+    # Rime 1.13 起，数字上屏后再按 . , : ' 会被当成「数字里的分隔符」，
+    # 原样输出半角字符、并且不弹候选框。青石默认关闭。
+    DIGIT_SEPARATORS = ",.:'"
+
+    def digit_separator(self):
+        patch = self.read_yaml('wubi86.custom.yaml').get('patch') or {}
+        value = patch.get('punctuator/digit_separators')
+        if value is None:
+            nested = patch.get('punctuator')
+            value = nested.get('digit_separators') if isinstance(nested, dict) else None
+        return str(value or '') != ''
+
+    def set_digit_separator(self, enabled):
+        value = self.DIGIT_SEPARATORS if enabled else ''
+        for sid, _, _ in SCHEMAS:
+            self.merge_patch(sid + '.custom.yaml', {'punctuator/digit_separators': value})
+
+    def digit_separator_need_deploy(self, enabled):
+        expected = self.DIGIT_SEPARATORS if enabled else ''
+        for sid, _, _ in SCHEMAS:
+            path = self.path('build/' + sid + '.schema.yaml')
+            if not os.path.isfile(path):
+                # 还没部署过就没有编译产物，交给部署流程本身，不在这里触发。
+                continue
+            schema = self.read_yaml('build/' + sid + '.schema.yaml')
+            actual = (schema.get('punctuator') or {}).get('digit_separators')
+            # 编译产物里没有这一项时，引擎用的是代码默认值（开启）。
+            actual = self.DIGIT_SEPARATORS if actual is None else str(actual or '')
+            if actual != expected:
+                return True
+        return False
 
     # 写配置
     def write_default(self, schema_id, page_size):
@@ -1100,6 +1133,13 @@ class MainWindow(QMainWindow):
         self.chk_shift_direct.setAccessibleName("Shift 加字母直接输出")
         habit_layout.addWidget(self.chk_shift_direct)
 
+        self.chk_digit_sep = QCheckBox("数字后的句号按小数点处理")
+        self.chk_digit_sep.setToolTip(
+            "勾选后，数字后面再打句号会输出半角小数点（如 3.14），不显示候选框；"
+            "不勾选时数字后的句号仍然是中文句号「。」")
+        self.chk_digit_sep.setAccessibleName("数字后的句号按小数点处理")
+        habit_layout.addWidget(self.chk_digit_sep)
+
         habit_layout.addStretch(1)
 
         candidate_panel = QFrame()
@@ -1782,6 +1822,7 @@ class MainWindow(QMainWindow):
         self.chk_i.setChecked(st["inline_preedit"])
         self.chk_beep.setChecked(self.cfg.no_candidate_beep())
         self.chk_auto_commit.setChecked(self.cfg.auto_commit_unique())
+        self.chk_digit_sep.setChecked(self.cfg.digit_separator())
         idx = self.combo_scheme.findData(st["color_scheme"])
         if idx < 0:
             idx = 0
@@ -1831,6 +1872,7 @@ class MainWindow(QMainWindow):
             self.cfg.set_shift_letter_direct(self.chk_shift_direct.isChecked())
             self.cfg.set_no_candidate_beep(self.chk_beep.isChecked())
             self.cfg.set_auto_commit_unique(self.chk_auto_commit.isChecked())
+            self.cfg.set_digit_separator(self.chk_digit_sep.isChecked())
             self.cfg.write_weasel({
                 "color_scheme": self.combo_scheme.currentData(),
                 "font_face": self.combo_font.currentText(),
@@ -1851,7 +1893,8 @@ class MainWindow(QMainWindow):
             phrases_changed = list(self.phrases) != list(self._phrase_snapshot)
             needs_deploy = self.cfg.appearance_needs_deploy()
             plan = apply_plan(appearance_changed, phrases_changed, needs_deploy)
-            if shortcuts_changed or hotkeys.needs_deploy(self.cfg.dir):
+            if (shortcuts_changed or hotkeys.needs_deploy(self.cfg.dir) or
+                    self.cfg.digit_separator_need_deploy(self.chk_digit_sep.isChecked())):
                 dialog = BusyDialog(self, '正在应用快捷键', '正在更新输入法配置…',
                                     '完成后，三套五笔方案会使用新的快捷键。')
                 dialog.show()

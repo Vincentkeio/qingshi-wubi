@@ -1,8 +1,8 @@
 # 构建说明
 
-## 发布版本
+## 本地构建
 
-v2.0.1 面向 Windows 10/11 x64。Release 的 `QingshiSetup.exe` 是独立单文件安装包，内含设置中心及输入法运行时。安装与卸载共用同一程序入口。日常设置使用运行时目录中独立的 `settings/QingshiSettings.exe`，避免每次解压安装包。
+v2.1.0 面向 Windows 10/11 x64。设置中心与安装器的版本号在 `gui/qingshi_version.py` 维护。发布时还需同步 weasel/include/QingshiVersion.h 并重新编译 WeaselServer。`QingshiSetup.exe` 是独立单文件安装包，内含设置中心及输入法运行时。安装与卸载共用同一程序入口。日常设置使用运行时目录中独立的 `settings/QingshiSettings.exe`，避免每次解压安装包。
 
 ## 获取源码
 
@@ -46,8 +46,9 @@ python build_installer.py
 ```text
 python -m unittest discover -s tests -p test_installer.py
 python -m unittest discover -s tests -p test_game_compat.py
+python -m unittest discover -s tests -p test_native_settings.py
 ```
 
-设置中心和安装器使用 `gui/native/` 下的 Win32 实现，不依赖 Qt；图标由 Windows GDI+ 加载。安装包入口是 `gui/installer_native.py`，日常设置入口是 `gui/settings_native.py`。
+设置中心和安装器使用 `gui/native/` 下的 Win32 实现，不依赖 Qt。图标由 Windows GDI+ 加载。安装包入口是 `gui/installer_native.py`，日常设置入口是 `gui/settings_native.py`。只构建设置中心时可运行 `python build_settings.py`。安装包可用 `dist\QingshiSetup.exe --preview` 预览。旧版 Qt 回归测试额外依赖 PyQt6。
 
 实际安装、输入兼容性和卸载需在目标 Windows 环境中复核。版本发布不意味着所有第三方应用均已覆盖。

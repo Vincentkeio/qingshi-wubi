@@ -19,21 +19,22 @@ FACE = "Microsoft YaHei"
 FACE_MONO = "Consolas"
 
 # ---- 主题色（对齐原 Qt 版的黑白灰） ----
-BG_APP = 0xFAFAFA
+BG_APP = 0xFFFFFF
+SIDEBAR = 0xF5F6F7
 BG_PANEL = 0xFFFFFF
-BORDER = 0xE9E9E9
+BORDER = 0xE2E4E7
 TEXT = 0x202020
 TEXT_STRONG = 0x171717
 MUTED = 0x626262
 HINT = 0x797979
-BTN_BG = 0xEEEEEE
+BTN_BG = 0xEFF0F2
 BTN_HOVER = 0xE5E5E5
 BTN_PRESS = 0xE0E0E0
 PRIMARY = 0x202020
 PRIMARY_HOVER = 0x383838
-FIELD_BG = 0xEEEEEE
-CARD_BORDER = 0xE6E6E6
-SELECTED = 0xF1F1F1
+FIELD_BG = 0xF3F4F6
+CARD_BORDER = 0xD5D8DC
+SELECTED = 0xF5F6F7
 SELECTED_BAR = 0x252525
 
 ODS_SELECTED = 0x0001
@@ -42,6 +43,50 @@ ODS_FOCUS = 0x0010
 ODS_COMBOBOXEDIT = 0x1000
 
 TME_LEAVE = 0x00000002
+user32.IsWindowVisible.argtypes = [HWND]
+user32.IsWindowEnabled.argtypes = [HWND]
+
+
+def navigate(msg, controls):
+    """Handle Tab and Enter for a Win32 window with nested child panels."""
+    if msg.message != w32.WM_KEYDOWN:
+        return False
+    focused = BY_HWND.get(user32.GetFocus())
+    if getattr(focused, "recording", False):
+        return False
+    if msg.wParam == 13 and isinstance(focused, Button):
+        user32.SendMessageW(focused.hwnd, 0x00F5, 0, 0)  # BM_CLICK
+        return True
+    if msg.wParam != 9:
+        return False
+    stops = [item for item in controls if user32.IsWindowVisible(item.hwnd)
+             and user32.IsWindowEnabled(item.hwnd)]
+    if not stops:
+        return False
+    reverse = bool(user32.GetKeyState(0x10) & 0x8000)
+    index = stops.index(focused) if focused in stops else (0 if reverse else -1)
+    target = stops[(index + (-1 if reverse else 1)) % len(stops)]
+    row = target.parent if isinstance(target.parent, Stepper) else target
+    if getattr(row.parent, "scroll", False):
+        page = row.parent
+        rect = RECT()
+        user32.GetWindowRect(row.hwnd, ctypes.byref(rect))
+        y = row.base[1]
+        bottom = y + rect.bottom - rect.top
+        if y < s(8):
+            page.scroll_by(y - s(8))
+        elif bottom > page.base[3] - s(8):
+            page.scroll_by(bottom - page.base[3] + s(8))
+    user32.SetFocus(target.hwnd)
+    return True
+
+
+def tab_stops(panel):
+    for child in panel.children:
+        if isinstance(child, Stepper):
+            yield child.edit
+        elif isinstance(child, (Button, Edit, Combo, Check, ListView)) or getattr(child, "tab_stop", False):
+            yield child
 
 
 def s(value):
@@ -82,11 +127,6 @@ def center_on_monitor(hwnd, width, height, fit=False):
     y = work.top + max(0, (work.bottom - work.top - height) // 2)
     user32.SetWindowPos(hwnd, None, x, y, width, height,
                         w32.SWP_NOZORDER | w32.SWP_NOACTIVATE)
-
-
-def _ptr(text):
-    """把 Python 字符串转成 SendMessage 能用的 LPARAM。"""
-    return ctypes.cast(ctypes.c_wchar_p(text), ctypes.c_void_p).value
 
 
 class DRAWITEMSTRUCT(ctypes.Structure):
@@ -202,7 +242,13 @@ def _dispatch(hwnd, msg, wparam, lparam, default):
     obj = BY_HWND.get(hwnd)
     if obj is None:
         return default(hwnd, msg, wparam, lparam)
-    return obj.on_message(msg, wparam, lparam)
+    result = obj.on_message(msg, wparam, lparam)
+    if msg == 0x0082:  # WM_NCDESTROY
+        BY_HWND.pop(hwnd, None)
+        if getattr(obj, "_brush", None):
+            gdi32.DeleteObject(obj._brush[1])
+            obj._brush = None
+    return result
 
 
 def _class_proc(hwnd, msg, wparam, lparam):
@@ -312,7 +358,7 @@ class Widget:
         self.invalidate()
 
     def move(self, x, y, w=None, h=None):
-        x, y = s(x), s(y)
+        x, y = s(x), s(y) - getattr(self.parent, "offset", 0)
         w = self.base[2] if w is None else s(w)
         h = self.base[3] if h is None else s(h)
         self.base = (x, y, w, h)
@@ -371,10 +417,16 @@ class Panel(Widget):
         self.combo_item_h = 26
         self._brush = None
         style = w32.WS_CLIPCHILDREN | (w32.WS_VSCROLL if scroll else 0)
-        super().__init__(parent, "", rect, wid, style=style)
+        # 滚动是把子控件一个个 SetWindowPos 挪走的，不开合成的话每个控件
+        # 边挪边画，屏幕上就会出现半截卡片、文字重影。WS_EX_COMPOSITED
+        # 让整窗先画到离屏再一次性上屏。
+        ex = w32.WS_EX_COMPOSITED if scroll else 0
+        super().__init__(parent, "", rect, wid, style=style, ex=ex)
 
     def bg_brush(self):
         if self._brush is None or self._brush[0] != self.bg:
+            if self._brush:
+                gdi32.DeleteObject(self._brush[1])
             self._brush = (self.bg, gdi32.CreateSolidBrush(rgb(self.bg)))
         return self._brush[1]
 
@@ -391,7 +443,8 @@ class Panel(Widget):
             target = BY_HWND.get(lparam)
             gdi32.SetTextColor(hdc, rgb(getattr(target, "color", TEXT)))
             if msg in (w32.WM_CTLCOLOREDIT, w32.WM_CTLCOLORLISTBOX):
-                return gdi32.CreateSolidBrush(rgb(FIELD_BG))
+                gdi32.SetBkColor(hdc, rgb(FIELD_BG))
+                return field_brush()
             return self.bg_brush()
         if msg == w32.WM_DRAWITEM:
             di = ctypes.cast(lparam, ctypes.POINTER(DRAWITEMSTRUCT)).contents
@@ -409,7 +462,7 @@ class Panel(Widget):
             return 0
         if msg == w32.WM_MOUSEWHEEL and self.scroll:
             delta = w32.signed_hiword(wparam)
-            self.scroll_by(-delta // 120 * s(72))
+            self.scroll_by(round(-delta * s(72) / 120))
             return 0
         if msg == w32.WM_COMMAND:
             target = BY_HWND.get(lparam)
@@ -472,14 +525,22 @@ class Panel(Widget):
             return
         delta = self.offset - value
         self.offset = value
-        for child in self.children:
-            if child.hwnd:
-                x, y, w, h = child.base
-                user32.SetWindowPos(child.hwnd, None, x, y + delta, w, h,
-                                    w32.SWP_NOZORDER | w32.SWP_NOACTIVATE)
-                child.base = (x, y + delta, w, h)
-        self.update_scrollbar()
-        self.invalidate()
+        # 先冻结重绘，把子控件一次挪完再放行并整块重画；否则每个控件边挪边画，
+        # 屏幕上会出现半截旧内容和上下两行叠在一起。
+        user32.SendMessageW(self.hwnd, w32.WM_SETREDRAW, w32.WPARAM(0), 0)
+        try:
+            for child in self.children:
+                if child.hwnd:
+                    x, y, w, h = child.base
+                    user32.SetWindowPos(child.hwnd, None, x, y + delta, w, h,
+                                        w32.SWP_NOZORDER | w32.SWP_NOACTIVATE)
+                    child.base = (x, y + delta, w, h)
+            self.update_scrollbar()
+        finally:
+            user32.SendMessageW(self.hwnd, w32.WM_SETREDRAW, w32.WPARAM(1), 0)
+        user32.RedrawWindow(self.hwnd, None, None,
+                            w32.RDW_INVALIDATE | w32.RDW_ALLCHILDREN |
+                            w32.RDW_ERASE | w32.RDW_UPDATENOW)
 
     def on_scroll(self, wparam, lparam):
         code = loword(wparam)
@@ -613,6 +674,16 @@ class Button(Widget):
         g.free()
 
 
+_field_brush = None
+
+
+def field_brush():
+    global _field_brush
+    if _field_brush is None:
+        _field_brush = gdi32.CreateSolidBrush(rgb(FIELD_BG))
+    return _field_brush
+
+
 class Edit(Widget):
     cls = "EDIT"
 
@@ -669,7 +740,7 @@ class Check(Widget):
             top = (rc.bottom - box) // 2
             w32.round_fill(g, (0, top, box, top + box), s(3),
                            TEXT if checked and enabled else 0xFFFFFF,
-                           TEXT if checked and enabled else 0xBABABA)
+                           TEXT if checked and enabled else 0x86898E)
             if checked:
                 ink = 0xFFFFFF if enabled else 0x999999
                 w32.line(g, s(3), top + s(8), s(7), top + s(12), ink, s(2))
@@ -711,8 +782,9 @@ class Combo(Widget):
                  w32.CBS_NOINTEGRALHEIGHT | w32.WS_VSCROLL | w32.WS_TABSTOP)
         super().__init__(parent, "", rect, style=style, font_px=px)
         for text, _data in self.items:
+            buf = ctypes.create_unicode_buffer(text)
             user32.SendMessageW(self.hwnd, w32.CB_ADDSTRING, w32.WPARAM(0),
-                                _ptr(text))
+                                ctypes.addressof(buf))
         self.set_index(index)
 
     def move(self, x, y, w=None, h=None):
@@ -733,7 +805,7 @@ class Combo(Widget):
             w32.fill(g, (0, 0, rc.right, rc.bottom), getattr(self.parent, "bg", BG_APP))
             focused = user32.GetFocus() == self.hwnd
             w32.round_fill(g, (0, 0, rc.right, rc.bottom), s(5), FIELD_BG,
-                           0x454545 if focused else None)
+                           TEXT if focused else CARD_BORDER)
             w32.text(g, self.text(), (s(10), 0, rc.right - s(28), rc.bottom),
                      FONTS.get(self.font_px), TEXT if user32.IsWindowEnabled(self.hwnd) else HINT)
             cx, cy = rc.right - s(14), rc.bottom // 2
@@ -831,6 +903,11 @@ class Stepper(Panel):
             return self.low
 
     def _edit_message(self, msg, wparam, lparam):
+        if msg == w32.WM_KEYDOWN and wparam in (0x26, 0x28):
+            self._step(1 if wparam == 0x26 else -1)
+            return 0
+        if msg in (w32.WM_SETFOCUS, w32.WM_KILLFOCUS):
+            self.invalidate()
         if msg == w32.WM_KILLFOCUS:
             self.set_value(self.value())
             if self.on_change:
@@ -842,6 +919,10 @@ class Stepper(Panel):
             return 0
         return None
 
+    def on_command_change(self):
+        if not self._silent and self.on_change:
+            self.on_change(self.value())
+
     def _step(self, delta):
         value = max(self.low, min(self.high, self.value() + delta))
         self.set_value(value)
@@ -850,6 +931,9 @@ class Stepper(Panel):
 
     # ---- 交互 ----
     def on_message(self, msg, wparam, lparam):
+        if msg == w32.WM_COMMAND and hiword(wparam) == 0x0300:  # EN_CHANGE
+            self.on_command_change()
+            return 0
         if msg == w32.WM_LBUTTONDOWN:
             x, y = w32.loword(lparam), w32.signed_hiword(lparam)
             width = self.base[2]
@@ -865,6 +949,8 @@ class Stepper(Panel):
                 zone = 1 if y < self.base[3] // 2 else 2
             if zone != self.hover_zone:
                 self.hover_zone = zone
+                track = TRACKMOUSEEVENT(ctypes.sizeof(TRACKMOUSEEVENT), TME_LEAVE, self.hwnd, 0)
+                user32.TrackMouseEvent(ctypes.byref(track))
                 self.invalidate()
             user32.SetCursor(user32.LoadCursorW(None, wt.LPCWSTR(
                 w32.IDC_HAND if zone else w32.IDC_IBEAM)))
@@ -880,7 +966,8 @@ class Stepper(Panel):
     def paint(self, g, width, height):
         ui_round = s(5)
         w32.fill(g, (0, 0, width, height), getattr(self.parent, "bg", BG_APP))
-        w32.round_fill(g, (0, 0, width, height), ui_round, FIELD_BG)
+        w32.round_fill(g, (0, 0, width, height), ui_round, FIELD_BG,
+                       TEXT if user32.GetFocus() == self.edit.hwnd else CARD_BORDER)
         mid = height // 2
         for index, (top, bottom) in enumerate(((0, mid), (mid, height))):
             zone = index + 1
@@ -920,7 +1007,6 @@ class ListView(Widget):
             col.pszText = ctypes.cast(buf, wt.LPWSTR)
             user32.SendMessageW(self.hwnd, w32.LVM_INSERTCOLUMNW, w32.WPARAM(index),
                                 w32.LPARAM(ctypes.addressof(col)))
-            _KEEP.append(buf)
 
     def set_rows(self, rows):
         self.rows = [list(r) for r in rows]
@@ -935,7 +1021,6 @@ class ListView(Widget):
             item.pszText = ctypes.cast(buf, wt.LPWSTR)
             user32.SendMessageW(self.hwnd, w32.LVM_INSERTITEMW, 0,
                                 w32.LPARAM(ctypes.addressof(item)))
-            _KEEP.append(buf)
             for c in range(1, len(self.columns)):
                 sub = w32.LVITEMW()
                 sub.iSubItem = c
@@ -943,7 +1028,6 @@ class ListView(Widget):
                 sub.pszText = ctypes.cast(text, wt.LPWSTR)
                 user32.SendMessageW(self.hwnd, w32.LVM_SETITEMTEXTW, w32.WPARAM(r),
                                     w32.LPARAM(ctypes.addressof(sub)))
-                _KEEP.append(text)
         user32.SendMessageW(self.hwnd, w32.WM_SETREDRAW, w32.WPARAM(1), 0)
         self.invalidate()
         if self.rows:
@@ -961,6 +1045,7 @@ class ListView(Widget):
         item.stateMask = w32.LVIS_SELECTED | w32.LVIS_FOCUSED
         user32.SendMessageW(self.hwnd, w32.LVM_SETITEMSTATE, w32.WPARAM(index),
                             w32.LPARAM(ctypes.addressof(item)))
+        user32.SendMessageW(self.hwnd, 0x1013, index, 0)  # LVM_ENSUREVISIBLE
 
     def selected(self):
         return user32.SendMessageW(self.hwnd, w32.LVM_GETNEXTITEM,

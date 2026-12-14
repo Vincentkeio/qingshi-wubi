@@ -65,8 +65,16 @@ def main():
         ret = w32.user32.GetMessageW(ctypes.byref(msg), None, 0, 0)
         if ret <= 0:
             break
+        if msg.message == w32.WM_KEYDOWN:
+            if window.navigate(msg):
+                if w32.user32.IsWindow(window.hwnd):
+                    window.refresh_status()
+                continue
         w32.user32.TranslateMessage(ctypes.byref(msg))
         w32.user32.DispatchMessageW(ctypes.byref(msg))
+        if msg.message in (w32.WM_LBUTTONDOWN, w32.WM_LBUTTONUP, w32.WM_KEYUP,
+                           w32.WM_SYSKEYUP, w32.WM_CHAR, w32.WM_MOUSEWHEEL) and w32.user32.IsWindow(window.hwnd):
+            window.refresh_status()
     return 0
 
 

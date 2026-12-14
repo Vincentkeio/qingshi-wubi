@@ -18,8 +18,9 @@ import uuid
 import winreg
 import zipfile
 
+from qingshi_version import VERSION
+
 APP_ID = 'QingshiWubi'
-VERSION = '2.0.1'
 APP_KEY = r'Software\QingshiWubi'
 RIME_KEY = r'Software\Rime\Weasel'
 UNINSTALL_KEY = r'Software\Microsoft\Windows\CurrentVersion\Uninstall\QingshiWubi'

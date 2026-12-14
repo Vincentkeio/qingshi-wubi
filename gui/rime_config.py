@@ -16,7 +16,7 @@ except ImportError:
     yaml = None
 
 APP_NAME = "青石五笔输入法"
-APP_VER = "2.0.1"
+from qingshi_version import VERSION as APP_VER
 from app_paths import user_directory, runtime_directories
 RIME_DIR = user_directory()
 WEASEL_CANDIDATES = runtime_directories()
@@ -212,6 +212,40 @@ class RimeConfig:
         for sid, _, _ in SCHEMAS:
             schema = self.read_yaml('build/' + sid + '.schema.yaml')
             if (schema.get('punctuator') or {}).get('import_preset') != expected:
+                return True
+        return False
+
+    # ---- 数字后的标点（Rime 自带的 punctuator/digit_separators）----
+    # Rime 1.13 起，数字上屏后再按 . , : ' 会被当成「数字里的分隔符」，
+    # 原样输出半角字符、并且不弹候选框。青石默认关闭，想要的人自己勾。
+    DIGIT_SEPARATORS = ",.:'"
+
+    def digit_separator(self):
+        """数字后的句号是否按小数点处理。默认关闭。"""
+        patch = self.read_yaml('wubi86.custom.yaml').get('patch') or {}
+        value = patch.get('punctuator/digit_separators')
+        if value is None:
+            nested = patch.get('punctuator')
+            value = nested.get('digit_separators') if isinstance(nested, dict) else None
+        return str(value or '') != ''
+
+    def set_digit_separator(self, enabled):
+        value = self.DIGIT_SEPARATORS if enabled else ''
+        for sid, _, _ in SCHEMAS:
+            self.merge_patch(sid + '.custom.yaml', {'punctuator/digit_separators': value})
+
+    def digit_separator_need_deploy(self, enabled):
+        expected = self.DIGIT_SEPARATORS if enabled else ''
+        for sid, _, _ in SCHEMAS:
+            path = self.path('build/' + sid + '.schema.yaml')
+            if not os.path.isfile(path):
+                # 还没部署过就没有编译产物，交给部署流程本身，不在这里触发。
+                continue
+            schema = self.read_yaml('build/' + sid + '.schema.yaml')
+            actual = (schema.get('punctuator') or {}).get('digit_separators')
+            # 编译产物里没有这一项时，引擎用的是代码默认值（开启）。
+            actual = self.DIGIT_SEPARATORS if actual is None else str(actual or '')
+            if actual != expected:
                 return True
         return False
 
@@ -421,8 +455,8 @@ class RimeConfig:
             for field in fields:
                 lines.append(f"      {field}: {skin[field]}")
             lines.append(f"      hilited_label_color: {skin['hilited_candidate_label_color']}")
-        with open(self.path("weasel.custom.yaml"), "w", encoding="utf-8", newline="\n") as f:
-            f.write("\n".join(lines) + "\n")
+        from fixed_order import atomic_write
+        atomic_write(self.path("weasel.custom.yaml"), ("\n".join(lines) + "\n").encode("utf-8"))
 
     def appearance_needs_deploy(self):
         patch = self.read_yaml('weasel.custom.yaml').get('patch') or {}
@@ -441,12 +475,10 @@ class RimeConfig:
         out = []
         if not os.path.isfile(p):
             return out
-        with open(p, encoding="utf-8", errors="ignore") as f:
+        with open(p, encoding="utf-8-sig", errors="ignore") as f:
             for line in f:
                 line = line.rstrip("\r\n")
                 if not line.strip() or line.lstrip().startswith("#"):
-                    continue
-                if line.strip() in ("---", "...") or ":" in line.split("\t")[0]:
                     continue
                 parts = line.split("\t")
                 if len(parts) >= 2 and parts[0] and parts[1]:
@@ -462,8 +494,8 @@ class RimeConfig:
         ]
         for i, (word, code) in enumerate(items):
             lines.append(f"{word}\t{code}\t{max(1, 9999 - i)}")
-        with open(self.path("custom_phrase.txt"), "w", encoding="utf-8", newline="\n") as f:
-            f.write("\n".join(lines) + "\n")
+        from fixed_order import atomic_write
+        atomic_write(self.path("custom_phrase.txt"), ("\n".join(lines) + "\n").encode("utf-8"))
 
     # ---- 候选调序（shadow 层）----
     # 文件在用户数据目录根部：shadow_<方案>.yaml

@@ -8,12 +8,19 @@ WORK = ROOT.parent / 'work'
 GUI = ROOT / 'gui'
 
 
+def build_search_path():
+    """Prevent unrelated desktop apps on PATH from contributing runtime DLLs."""
+    windows = Path(os.environ['SystemRoot'])
+    python = Path(sys.base_prefix)
+    return os.pathsep.join(map(str, [python, python / 'DLLs', windows / 'System32', windows]))
+
+
 def build_settings():
     if sys.version_info[:2] != (3, 11):
         raise RuntimeError('Build with Python 3.11 for the bundled runtime.')
     sys.path[:0] = [str(WORK / 'build-tools'), str(WORK / 'package-deps')]
     import PyInstaller.__main__
-    arguments = [str(GUI / 'settings_native.py'), '--noconfirm', '--onedir', '--windowed',
+    arguments = [str(GUI / 'settings_native.py'), '--noconfirm', '--clean', '--onedir', '--windowed',
                  '--name', 'QingshiSettings', '--paths', str(GUI),
                  '--icon', str(ROOT / 'weasel/resource/weasel.ico'),
                  '--distpath', str(ROOT / 'dist'), '--workpath', str(WORK / 'settings-build'),
@@ -38,8 +45,7 @@ def build_settings():
                  '--exclude-module', 'setup_wizard',
                  '--exclude-module', 'smoke_test']
     original = os.environ.get('PATH', '')
-    os.environ['PATH'] = os.pathsep.join(
-        p for p in original.split(os.pathsep) if 'poppler' not in p.lower())
+    os.environ['PATH'] = build_search_path()
     try:
         PyInstaller.__main__.run(arguments)
     finally:

@@ -21,53 +21,64 @@ def s(v):
 
 
 # ---------------------------------------------------------------- 通用小组件
-class SchemaCard(Panel):
-    """默认方案卡片：自绘背景 + 标题 + 说明，点哪都算选中。"""
+class Choice(Button):
+    """A keyboard-accessible option with a visible selection indicator."""
 
-    def __init__(self, parent, sid, name, desc, on_click):
-        super().__init__(parent, rect=(0, 0, 10, 104), bg=ui.BG_APP)
-        self.sid, self.name, self.desc = sid, name, desc
-        self.on_click = on_click
+    def __init__(self, parent, key, name, on_click):
         self.checked = False
-        self.hover = False
-        self._track = ui.TRACKMOUSEEVENT(ctypes.sizeof(ui.TRACKMOUSEEVENT), ui.TME_LEAVE, None, 0)
+        self.name = name
+        super().__init__(parent, name, on_click=lambda: on_click(key))
 
     def set_checked(self, value):
         self.checked = value
         self.invalidate()
 
-    def on_message(self, msg, wparam, lparam):
-        if msg == w32.WM_MOUSEMOVE:
-            if not self.hover:
-                self.hover = True
-                self._track.hwndTrack = self.hwnd
-                user32.TrackMouseEvent(ctypes.byref(self._track))
-                self.invalidate()
-            user32.SetCursor(user32.LoadCursorW(None, wt.LPCWSTR(w32.IDC_HAND)))
-            return 0
-        if msg == w32.WM_MOUSELEAVE:
-            self.hover = False
-            self.invalidate()
-            return 0
-        if msg == w32.WM_LBUTTONDOWN:
-            if self.on_click:
-                self.on_click(self.sid)
-            return 0
-        return super().on_message(msg, wparam, lparam)
+    def draw_item(self, di):
+        g = w32.Gdi(di.hDC)
+        w, h = di.rcItem.right, di.rcItem.bottom
+        bg = ui.BTN_PRESS if self.pressed else (
+            ui.SELECTED if self.checked or self.hover else ui.BG_PANEL)
+        border = ui.TEXT if self.checked else ui.MUTED if self.hover else ui.CARD_BORDER
+        w32.fill(g, (0, 0, w, h), self.parent.bg)
+        w32.round_fill(g, (1, 1, w - 1, h - 1), s(8), bg, border, s(2) if self.checked else 1)
+        if di.itemState & ui.ODS_FOCUS:
+            w32.round_stroke(g, (s(4), s(4), w - s(4), h - s(4)), s(5), ui.MUTED)
+        self.draw_content(g, w, h)
+        g.free()
 
-    def paint(self, g, width, height):
-        bg = 0xE2E2E2 if self.checked else (0xE9E9E9 if self.hover else 0xF0F0F0)
-        ui.w32.round_fill(g, (0, 0, width, height), s(8), bg)
-        cx, cy = s(15), s(13)
-        ui.draw_radio(g, cx, cy, s(18), self.checked)
+
+class SchemaCard(Choice):
+    def __init__(self, parent, sid, name, desc, on_click):
+        self.desc = desc
+        super().__init__(parent, sid, name, on_click)
+
+    def draw_content(self, g, w, h):
+        ui.draw_radio(g, w - s(34), s(17), s(17), self.checked)
+        w32.text(g, self.name, (s(16), s(12), w - s(38), s(39)),
+                 ui.FONTS.get(16, w32.FW_SEMIBOLD), ui.TEXT_STRONG)
+        w32.text(g, self.desc, (s(16), s(45), w - s(10), h - s(6)),
+                 ui.FONTS.get(11 if w < s(210) else 12), ui.MUTED,
+                 w32.DT_LEFT | w32.DT_WORDBREAK | w32.DT_NOPREFIX)
+
+
+class ThemeChoice(Choice):
+    def __init__(self, parent, key, skin, on_click):
+        self.skin = skin
+        super().__init__(parent, key, skin["name"], on_click)
+
+    def draw_content(self, g, w, h):
+        color = lambda field: int(self.skin[field], 16) & 0xFFFFFF
+        y = (h - s(26)) // 2
+        w32.round_fill(g, (s(12), y, s(53), y + s(26)), s(4), color("back_color"),
+                       color("border_color"))
+        w32.round_fill(g, (s(15), y + s(3), s(35), y + s(23)), s(3),
+                       color("hilited_candidate_back_color"))
+        w32.text(g, "青", (s(19), 0, s(35), h), ui.FONTS.get(12),
+                 color("hilited_candidate_text_color"))
+        w32.text(g, "石", (s(37), 0, s(53), h), ui.FONTS.get(12), color("candidate_text_color"))
+        w32.text(g, self.name, (s(64), 0, w - s(33), h), ui.FONTS.get(13), ui.TEXT)
         if self.checked:
-            ui.w32.text(g, "当前默认", (width - s(84), s(14), width - s(16), s(32)),
-                        ui.FONTS.get(11), ui.TEXT,
-                        w32.DT_RIGHT | w32.DT_VCENTER | w32.DT_SINGLELINE)
-        ui.w32.text(g, self.name, (s(15), s(46), width - s(14), s(68)),
-                    ui.FONTS.get(14, w32.FW_SEMIBOLD), ui.TEXT)
-        ui.w32.text(g, self.desc, (s(15), s(77), width - s(12), s(97)),
-                    ui.FONTS.get(12), ui.MUTED)
+            ui.draw_radio(g, w - s(31), (h - s(16)) // 2, s(16), True)
 
 
 class MetricCard(Panel):
@@ -88,35 +99,52 @@ class MetricCard(Panel):
 
 
 class CandidatePreview(Panel):
-    """候选窗效果预览：圆角、配色、高亮项都按真实皮肤画。"""
+    """Render a short sample at the selected point size and device DPI."""
 
     def __init__(self, parent):
-        super().__init__(parent, rect=(0, 0, 10, 108), bg=ui.BG_APP)
-        self.set_skin(0xFFFFFF, 0x263750, 0xDCE5F1, 0x2868D7, 0xFFFFFF, 0x718198, 6)
+        super().__init__(parent, bg=ui.SIDEBAR)
+        self.style = None
 
-    def set_skin(self, bg, fg, border, hl_bg, hl_fg, comment, radius):
-        self.skin = (bg, fg, border, hl_bg, hl_fg, comment, radius)
+    def update_style(self, style):
+        self.style = style
         self.invalidate()
 
     def paint(self, g, width, height):
-        bg, fg, border, hl_bg, hl_fg, comment, radius = self.skin
-        ui.w32.round_fill(g, (0, 0, width, height), s(max(2, radius)), bg, border)
-        ui.w32.text(g, "青石五笔　五笔 86", (s(14), s(10), width - s(14), s(28)),
-                    ui.FONTS.get(11), comment)
-        y = s(34)
-        items = [("1  文字", hl_bg, hl_fg), ("2  输入", None, fg), ("3  编码", None, fg)]
-        x = s(14)
-        for text, chip_bg, chip_fg in items:
-            w = ui.w32.text_width(g.hdc, text, ui.FONTS.get(11)) + s(18)
-            if chip_bg is not None:
-                ui.w32.round_fill(g, (x, y, x + w, y + s(24)), s(max(2, radius - 2)), chip_bg)
-            ui.w32.text(g, text, (x, y, x + w, y + s(24)), ui.FONTS.get(11), chip_fg,
-                        w32.DT_CENTER | w32.DT_VCENTER | w32.DT_SINGLELINE)
-            x += w + s(6)
+        if not self.style:
+            return
+        from rime_config import RimeConfig
+        st = self.style
+        skin = RimeConfig.SKINS.get(st["color_scheme"], RimeConfig.SKINS["qingshi_blue"])
+        color = lambda field: int(skin[field], 16) & 0xFFFFFF
+        horizontal = st["horizontal"]
+        px = round(st["font_point"] * 96 / 72)
+        font = ui.FONTS.get(px, face=st["font_face"])
+        label = ui.FONTS.get(max(10, round(px * .72)))
+        radius = s(st["round_corner"])
+        row = s(round(px * 1.45) + 6)
+        cell = max(w32.text_width(g.hdc, c, font) for c in "青石五笔") + s(24) + (
+            w32.text_width(g.hdc, "1", label))
+        count = min(4, st.get("page_size", 4),
+                    max(1, (width - s(36)) // cell if horizontal else (height - s(32)) // row))
+        w = (count * cell if horizontal else cell + s(14)) + s(16)
+        h = (row if horizontal else count * row) + s(16)
+        x, y = (width - w) // 2, (height - h) // 2
+        w32.round_fill(g, (x, y, x + w, y + h), radius, color("back_color"), color("border_color"))
+        for i, char in enumerate("青石五笔"[:count]):
+            l = x + s(8) + (i * cell if horizontal else 0)
+            t = y + s(8) + (0 if horizontal else i * row)
+            r = l + (cell if horizontal else w - s(16))
+            if not i:
+                w32.round_fill(g, (l, t, r, t + row), radius, color("hilited_candidate_back_color"))
+            w32.text(g, str(i + 1), (l + s(8), t, r, t + row), label,
+                     color("label_color" if i else "hilited_candidate_label_color"))
+            w32.text(g, char, (l + s(14) + w32.text_width(g.hdc, "1", label), t, r, t + row),
+                     font, color("candidate_text_color" if i else "hilited_candidate_text_color"))
 
 
 class HotkeyField(Panel):
     """快捷键录入框：点击后按下组合键即可录入。"""
+    tab_stop = True
 
     VK_NAMES = {
         0x20: "space", 0x08: "BackSpace", 0x09: "Tab", 0x0D: "Return", 0x1B: "Escape",
@@ -253,7 +281,7 @@ class HotkeyField(Panel):
 
     def paint(self, g, width, height):
         bg = 0xFFFFFF if self.recording else (0xE8E8E8 if self.hover else ui.FIELD_BG)
-        border = ui.TEXT if self.recording else None
+        border = ui.TEXT if self.recording or user32.GetFocus() == self.hwnd else ui.CARD_BORDER
         ui.w32.round_fill(g, (0, 0, width, height), s(5), bg, border)
         text = "请按快捷键…" if self.recording else self.label()
         color = ui.MUTED if (not self.value and not self.recording) else ui.TEXT
@@ -289,7 +317,8 @@ class Page(Panel):
     def layout(self, width):
         # width 已经是设计像素
         self.content_width = width - PAD * 2
-        self.lbl_desc.move(PAD, 68, self.cw, 22)
+        self.lbl_title.move(PAD, 24, self.cw, 34)
+        self.lbl_desc.move(PAD, 62, self.cw, 22)
 
     @property
     def cw(self):
@@ -315,31 +344,27 @@ class Page(Panel):
 # ---------------------------------------------------------------- 01 常用设置
 class CommonPage(Page):
     title = "常用设置"
-    desc = "选择常用码表，并调整候选显示方式"
+    desc = "选择默认五笔方案，调整输入习惯和候选窗布局。"
 
     def build(self):
         super().build()
         self.schema = "wubi86"
         self.sec_scheme = self.section("默认方案", PAD, 96)
-        self.hint_scheme = self.hint("设为默认，之后仍可随时切换", PAD, 122, 360)
         self.cards = {}
         for sid, name, desc in SCHEMAS:
             self.cards[sid] = SchemaCard(self, sid, name, desc, self.pick_schema)
 
         self.sec_habit = self.section("输入习惯", PAD, 262)
-        self.hint_habit = self.hint("简繁、全半角与标点风格", PAD, 288, 320)
         self.lbl_trad = Label(self, "简繁输出", (0, 0, 10, 20), px=12, weight=w32.FW_SEMIBOLD)
         self.combo_trad = Combo(self, [("简体", 0), ("繁体", 1)])
         self.lbl_shape = Label(self, "字符宽度", (0, 0, 10, 20), px=12, weight=w32.FW_SEMIBOLD)
         self.combo_shape = Combo(self, [("半角", 0), ("全角", 1)])
         self.lbl_punct = Label(self, "标点符号", (0, 0, 10, 20), px=12, weight=w32.FW_SEMIBOLD)
         self.combo_punct = Combo(self, [("中文标点", 0), ("英文标点", 1)])
-        self.lbl_shift = Label(self, "Shift 键", (0, 0, 10, 20), px=12, weight=w32.FW_SEMIBOLD)
         self.chk_shift_commit = Check(self, "Shift 切换时上屏编码")
         self.chk_shift_direct = Check(self, "Shift + 字母直接输出")
 
         self.sec_cand = self.section("候选设置", 0, 262)
-        self.hint_cand = self.hint("设置每页数量与候选窗排布", 0, 288, 320)
         self.lbl_page = Label(self, "每页数量", (0, 0, 10, 20), px=12, weight=w32.FW_SEMIBOLD)
         self.spin_page = Stepper(self, (0, 0, 10, 30), low=3, high=10, value=9, suffix=" 个")
         self.chk_h = Check(self, "横排显示")
@@ -348,7 +373,11 @@ class CommonPage(Page):
         self.chk_auto = Check(self, "四码唯一时自动上屏")
         self.chk_symbols_direct = Check(self, "符号直接上屏，不显示候选")
 
+        self.chk_digit_sep = Check(self, "数字后的句号按小数点处理")
+
     def pick_schema(self, sid):
+        if sid == self.schema:
+            return
         self.schema = sid
         for key, card in self.cards.items():
             card.set_checked(key == sid)
@@ -360,52 +389,48 @@ class CommonPage(Page):
         self.combo_shape.set_by_data(int(bool(switches.get("full_shape"))))
         self.combo_punct.set_by_data(int(bool(switches.get("ascii_punct"))))
         self.chk_shift_commit.set_checked(bool(switches.get("shift_commit")))
-        self.chk_shift_direct.set_checked(self.cfg.shift_letter_direct())
+
 
     def layout(self, width):
         super().layout(width)
         cw = self.cw
-        self.lbl_title.move(PAD, 20, cw, 34)
-        self.sec_scheme.move(PAD, 98, cw, 22)
-        self.hint_scheme.move(PAD, 120, cw, 20)
+        self.sec_scheme.move(PAD, 108, cw, 24)
         gap = 12
-        card_w = int((cw - gap * 2) / 3)
-        for i, (sid, _n, _d) in enumerate(SCHEMAS):
-            self.cards[sid].move(PAD + i * (card_w + gap), 156, card_w, 112)
+        card_w = (cw - 2 * gap) // 3
+        for i, card in enumerate(self.cards.values()):
+            x = i * (card_w + gap)
+            card.move(PAD + x, 142, cw - x if i == 2 else card_w, 90)
 
-        left_w = int(cw * 0.56)
-        right_x = PAD + left_w + 52
-        right_w = cw - left_w - 52
-        self.sec_habit.move(PAD, 296, left_w, 22)
-        self.hint_habit.move(PAD, 324, left_w, 20)
-        self.sec_cand.move(right_x, 296, right_w, 22)
-        self.hint_cand.move(right_x, 324, right_w, 20)
+        gap = 56 if cw >= 720 else 36
+        col = (cw - gap) // 2
+        right = PAD + col + gap
+        self.sec_habit.move(PAD, 268, col, 24)
+        self.sec_cand.move(right, 268, col, 24)
+        for i, (label, control) in enumerate(((self.lbl_trad, self.combo_trad),
+                                              (self.lbl_shape, self.combo_shape),
+                                              (self.lbl_punct, self.combo_punct))):
+            y = 306 + i * 50
+            label.move(PAD, y + 8, col - 156, 22)
+            control.move(PAD + col - 148, y, 148, 36)
+        self.chk_shift_commit.move(PAD, 467, col, 28)
+        self.chk_shift_direct.move(PAD, 505, col, 28)
+        self.lbl_page.move(right, 314, col - 122, 22)
+        self.spin_page.move(right + col - 110, 306, 110, 36)
+        for i, chk in enumerate((self.chk_h, self.chk_i, self.chk_beep, self.chk_auto,
+                                 self.chk_symbols_direct, self.chk_digit_sep)):
+            chk.move(right, 353 + 38 * i, col, 28)
+        self.content_height = 595
 
-        y = 350
-        for label, control, ctrl_w in ((self.lbl_trad, self.combo_trad, 118),
-                                       (self.lbl_shape, self.combo_shape, 118),
-                                       (self.lbl_punct, self.combo_punct, 122),
-                                       (self.lbl_shift, self.chk_shift_commit, 150)):
-            label.move(PAD, y + 8, left_w - ctrl_w - 12, 20)
-            is_shift = control is self.chk_shift_commit
-            control.move(PAD + left_w - ctrl_w, y, ctrl_w, 28 if is_shift else 36)
-            y += 40 if is_shift else 46
-        self.chk_shift_direct.move(PAD, y, left_w, 28)
-
-        y = 354
-        self.lbl_page.move(right_x, y + 8, right_w - 112, 20)
-        self.spin_page.move(right_x + right_w - 104, y, 104, 38)
-        y += 48
-        for chk in (self.chk_h, self.chk_i, self.chk_beep, self.chk_auto, self.chk_symbols_direct):
-            chk.move(right_x, y, right_w, 24)
-            y += 29
-        self.content_height = 600
+    def paint(self, g, width, height):
+        x = self.sec_cand.base[0] - s(28 if self.cw >= 720 else 18)
+        w32.line(g, x, s(268) - self.offset, x, s(570) - self.offset, ui.BORDER)
 
     def load(self):
         self.schema = self.cfg.current_schema()
         for sid, card in self.cards.items():
             card.set_checked(sid == self.schema)
         self.load_habits(self.schema)
+        self.chk_shift_direct.set_checked(self.cfg.shift_letter_direct())
         self.spin_page.set_value(self.cfg.page_size())
         style = self.cfg.weasel_style()
         self.chk_h.set_checked(style["horizontal"])
@@ -413,6 +438,7 @@ class CommonPage(Page):
         self.chk_beep.set_checked(self.cfg.no_candidate_beep())
         self.chk_auto.set_checked(self.cfg.auto_commit_unique())
         self.chk_symbols_direct.set_checked(self.cfg.symbols_direct())
+        self.chk_digit_sep.set_checked(self.cfg.digit_separator())
 
     def collect(self):
         return {
@@ -426,6 +452,7 @@ class CommonPage(Page):
             "beep": self.chk_beep.is_checked(),
             "auto_commit": self.chk_auto.is_checked(),
             "symbols_direct": self.chk_symbols_direct.is_checked(),
+            "digit_separator": self.chk_digit_sep.is_checked(),
             "horizontal": self.chk_h.is_checked(),
             "inline_preedit": self.chk_i.is_checked(),
         }
@@ -434,78 +461,77 @@ class CommonPage(Page):
 # ---------------------------------------------------------------- 02 外观
 class AppearancePage(Page):
     title = "外观"
-    desc = "候选窗配色、字体与圆角"
+    desc = "预览候选窗样式，点击「应用」后生效。"
 
     def build(self):
         super().build()
-        self.sec_theme = self.section("候选窗主题", PAD, 96)
-        skins = list(self.cfg.SKINS.items())
-        self.combo_scheme = Combo(self, [(skin["name"], key) for key, skin in skins],
-                                  on_change=self.update_preview)
-        self.hint_theme = self.hint("左边是预览；点「应用」后候选窗立即换成新配色，不用重启",
-                                    PAD, 0, 300, 40)
+        self.sec_theme = self.section("候选窗主题", PAD, 108)
+        self.theme = "qingshi_blue"
+        self.themes = {key: ThemeChoice(self, key, skin, self.pick_theme)
+                       for key, skin in self.cfg.SKINS.items()}
+        self.sec_font = self.section("字体与圆角", PAD, 350)
+        self.lbl_font = self.hint("字体", PAD, 0, 80)
+        fonts = ["Microsoft YaHei", "SimSun", "SimHei", "KaiTi", "Consolas"]
+        current = self.cfg.weasel_style()["font_face"]
+        if current and current not in fonts:
+            fonts.append(current)
+        self.combo_font = Combo(self, [(name, name) for name in fonts], on_change=self.update_preview)
+        self.lbl_size = self.hint("字号", PAD, 0, 80)
+        self.spin_font = Stepper(self, low=9, high=24, value=13, suffix=" pt", on_change=self.update_preview)
+        self.lbl_round = self.hint("圆角", PAD, 0, 80)
+        self.spin_round = Stepper(self, low=0, high=16, value=6, suffix=" px", on_change=self.update_preview)
+        self.sec_preview = self.section("候选窗预览", PAD, 350)
         self.preview = CandidatePreview(self)
-        self.sec_font = self.section("字体", PAD, 300)
-        self.lbl_font = Label(self, "字体", (0, 0, 10, 20), px=12, weight=w32.FW_SEMIBOLD)
-        self.combo_font = Combo(self, [(name, name) for name in
-                                       ("Microsoft YaHei", "SimSun", "SimHei", "KaiTi", "Consolas")])
-        self.lbl_size = Label(self, "字号", (0, 0, 10, 20), px=12, weight=w32.FW_SEMIBOLD)
-        self.spin_font = Stepper(self, (0, 0, 10, 30), low=9, high=24, value=13, suffix=" pt")
-        self.lbl_round = Label(self, "圆角", (0, 0, 10, 20), px=12, weight=w32.FW_SEMIBOLD)
-        self.spin_round = Stepper(self, (0, 0, 10, 30), low=0, high=16, value=6, suffix=" px",
-                                  on_change=lambda _v: self.update_preview(None))
 
     def layout(self, width):
         super().layout(width)
         cw = self.cw
-        left_w = int(cw * 0.46)
-        self.combo_scheme.move(PAD, 124, min(240, left_w), 30)
-        self.hint_theme.move(PAD, 164, left_w, 40)
-        self.preview.move(PAD + left_w + 28, 120, cw - left_w - 28, 112)
+        cell = (cw - 24) // 3
+        for i, choice in enumerate(self.themes.values()):
+            x = (i % 3) * (cell + 12)
+            choice.move(PAD + x, 142 + i // 3 * 62, cw - x if i % 3 == 2 else cell, 52)
+        left = max(254, int(cw * .38))
+        for i, (label, ctrl) in enumerate(((self.lbl_font, self.combo_font),
+                                            (self.lbl_size, self.spin_font),
+                                            (self.lbl_round, self.spin_round))):
+            y = 388 + i * 54
+            label.move(PAD, y + 8, 60, 22)
+            ctrl.move(PAD + 68, y, left - 68, 36)
+        right = PAD + left + 36
+        self.sec_font.move(PAD, 350, left, 24)
+        self.sec_preview.move(right, 350, cw - left - 36, 24)
+        self.preview.move(right, 388, cw - left - 36, 192)
+        self.content_height = 604
 
-        self.sec_font.move(PAD, 300, cw, 22)
-        y = 336
-        self.lbl_font.move(PAD, y + 7, 60, 20)
-        self.combo_font.move(PAD + 68, y, 220, 30)
-        self.lbl_size.move(PAD + 320, y + 7, 40, 20)
-        self.spin_font.move(PAD + 368, y, 100, 30)
-        y += 44
-        self.lbl_round.move(PAD, y + 7, 60, 20)
-        self.spin_round.move(PAD + 68, y, 100, 30)
-        self.content_height = y + 80
+    def pick_theme(self, key):
+        self.theme = key if key in self.themes else "qingshi_blue"
+        for name, choice in self.themes.items():
+            choice.set_checked(name == self.theme)
+        self.update_preview()
 
-    def update_preview(self, _data):
-        key = self.combo_scheme.data() or "qingshi_blue"
-        skin = self.cfg.SKINS.get(key) or self.cfg.SKINS["qingshi_blue"]
+    def update_preview(self, _value=None):
+        style = self.collect()["style"]
+        style["page_size"] = self.app.pages[0].spin_page.value()
+        self.preview.update_style(style)
 
-        def rgb(value):
-            return int(str(value).replace("0x", ""), 16) & 0xFFFFFF
-
-        self.preview.set_skin(rgb(skin["back_color"]), rgb(skin["candidate_text_color"]),
-                              rgb(skin["border_color"]), rgb(skin["hilited_candidate_back_color"]),
-                              rgb(skin["hilited_candidate_text_color"]),
-                              rgb(skin["comment_text_color"]), self.spin_round.value())
+    def on_show(self):
+        self.update_preview()
 
     def load(self):
         style = self.cfg.weasel_style()
-        self.combo_scheme.set_by_data(style["color_scheme"])
-        if style["font_face"]:
-            self.combo_font.set_by_text(style["font_face"])
+        self.combo_font.set_by_text(style["font_face"])
         self.spin_font.set_value(style["font_point"])
         self.spin_round.set_value(style["round_corner"])
-        self.update_preview(None)
+        self.pick_theme(style["color_scheme"])
 
     def collect(self):
-        common = None
-        for page in self.app.pages:
-            if isinstance(page, CommonPage):
-                common = page.collect()
+        common = self.app.pages[0]
         return {"style": {
-            "color_scheme": self.combo_scheme.data(),
+            "color_scheme": self.theme,
             "font_face": self.combo_font.text(),
             "font_point": self.spin_font.value(),
-            "horizontal": bool(common and common["horizontal"]),
-            "inline_preedit": bool(common and common["inline_preedit"]),
+            "horizontal": common.chk_h.is_checked(),
+            "inline_preedit": common.chk_i.is_checked(),
             "round_corner": self.spin_round.value(),
         }}
 
@@ -565,8 +591,6 @@ class DictPage(Page):
             return
         sid = self.app.pages[0].schema if hasattr(self.app.pages[0], "schema") else self.cfg.current_schema()
         dst = self.cfg.path(f"{sid}.dict.yaml")
-        if os.path.isfile(dst):
-            shutil.copy2(dst, dst + ".bak")
         count = 0
         out = ['---', f"name: {sid}", 'version: "1.0"', 'sort: original', 'columns:',
                '  - text', '  - code', '  - weight', '...', '']
@@ -580,8 +604,19 @@ class DictPage(Page):
                     continue
                 out.append(f"{word}\t{code}\t0")
                 count += 1
-        with open(dst, "w", encoding="utf-8", newline="\n") as handle:
-            handle.write("\n".join(out) + "\n")
+        if not count:
+            ui.message(self, "没有找到有效词条，原码表已保留。", "无法导入", "warn")
+            return
+        if not ui.confirm(self, f"将用 {count:,} 条词条替换「{sid}」的码表。继续吗？", "导入码表"):
+            return
+        from fixed_order import atomic_write
+        try:
+            if os.path.isfile(dst):
+                shutil.copy2(dst, dst + ".bak")
+            atomic_write(dst, ("\n".join(out) + "\n").encode("utf-8"))
+        except OSError as error:
+            ui.message(self, str(error), "导入失败", "error")
+            return
         ui.message(self, f"已导入 {count:,} 条到「{sid}」，正在重新部署…", "导入完成")
         ok = run_with_busy(self, "正在重新部署", "正在把新词条编译进码表…",
                            "码表越大这一步越久，期间输入法暂时不可用。",
@@ -603,6 +638,21 @@ class DictPage(Page):
 
 
 # ---------------------------------------------------------------- 04 自定义词条
+class EmptyList(Panel):
+    def __init__(self, parent, title, hint):
+        super().__init__(parent, bg=ui.BG_APP)
+        self.title, self.hint = title, hint
+
+    def paint(self, g, width, height):
+        w32.round_fill(g, (0, 0, width, height), s(7), ui.SIDEBAR)
+        y = height // 2
+        flags = w32.DT_CENTER | w32.DT_VCENTER | w32.DT_SINGLELINE
+        w32.text(g, self.title, (0, y - s(27), width, y),
+                 ui.FONTS.get(15, w32.FW_SEMIBOLD), ui.TEXT, flags)
+        w32.text(g, self.hint, (0, y + s(4), width, y + s(26)),
+                 ui.FONTS.get(12), ui.MUTED, flags)
+
+
 class PhrasePage(Page):
     title = "自定义词条"
     desc = "自定义词条会排在候选最前面；列表顺序就是候选顺序"
@@ -610,25 +660,26 @@ class PhrasePage(Page):
     def build(self):
         super().build()
         self.phrases = []
+        self.empty = EmptyList(self, "还没有自定义词条", "点击「添加词条」，为常用字词设置五笔编码。")
         self.table = ListView(self, [("词条", 520), ("编码", 130)],
-                              on_activate=lambda _i: self.edit())
-        self.btn_add = Button(self, "添加…", (0, 0, 80, 34), on_click=self.add)
+                              on_select=self.selection, on_activate=lambda _i: self.edit())
+        self.btn_add = Button(self, "添加词条", kind="primary", on_click=self.add)
         self.btn_edit = Button(self, "编辑…", (0, 0, 80, 34), on_click=self.edit)
         self.btn_del = Button(self, "删除", (0, 0, 80, 34), on_click=self.delete)
         self.btn_up = Button(self, "上移", (0, 0, 80, 34), on_click=lambda: self.move_item(-1))
         self.btn_down = Button(self, "下移", (0, 0, 80, 34), on_click=lambda: self.move_item(1))
-        self.btn_pin = Button(self, "固顶", (0, 0, 80, 34), kind="primary", on_click=self.pin)
+        self.btn_pin = Button(self, "置顶", on_click=self.pin)
         self.hint_tip = Label(
-            self, "提示：输入时也可在候选窗上点右键，直接把当前词固顶或加入自定义词条。"
-                  "改完点「应用」，新词条会立刻进入候选。",
+            self, "点击「应用」保存词条并重启输入法服务。关闭前可以取消本次修改。",
             (PAD, 0, 700, 40), px=12, color=ui.MUTED, multiline=True)
 
     def layout(self, width):
         super().layout(width)
         cw = self.cw
         table_h = 320
+        self.empty.move(PAD, 96, cw, table_h)
         self.table.move(PAD, 96, cw, table_h)
-        self.table.resize_columns([cw - 140, 130])
+        self.table.resize_columns([cw - 152, 130])
         y = 96 + table_h + 14
         x = PAD
         for button in (self.btn_add, self.btn_edit, self.btn_del, self.btn_up, self.btn_down):
@@ -643,51 +694,38 @@ class PhrasePage(Page):
         self.refresh()
 
     def refresh(self):
-        self.table.set_rows([(word, code) for word, code in self.phrases])
+        self.table.set_rows(self.phrases)
+        self.table.show(bool(self.phrases))
+        self.empty.show(not self.phrases)
+        self.selection(self.table.selected())
+
+    def selection(self, row):
+        valid = 0 <= row < len(self.phrases)
+        self.btn_edit.enable(valid)
+        self.btn_del.enable(valid)
+        self.btn_up.enable(valid and row > 0)
+        self.btn_pin.enable(valid and row > 0)
+        self.btn_down.enable(valid and row < len(self.phrases) - 1)
 
     def collect(self):
         return {"phrases": list(self.phrases)}
 
-    def _ask(self, title, prompt, default=""):
-        return AskDialog.ask(self, title, prompt, default)
-
     def add(self):
-        word = self._ask("添加词条", "词条内容：")
-        if not word or not word.strip():
-            return
-        word = word.strip()
-        code = self._ask("添加词条", f"「{word}」的五笔编码（1-4 位字母）：")
-        if code is None:
-            return
-        code = code.strip().lower()
-        if not (1 <= len(code) <= 4 and all("a" <= ch <= "y" for ch in code)):
-            ui.message(self, "五笔编码只能是 a-y 之间的 1-4 位字母。", "编码无效", "warn")
-            return
-        self.phrases.append((word, code))
-        self.refresh()
-        self.cfg.write_phrases(self.phrases)
-        self.table.select(len(self.phrases) - 1)
+        item = PhraseDialog(self).show_modal()
+        if item:
+            self.phrases.append(item)
+            self.refresh()
+            self.table.select(len(self.phrases) - 1)
 
     def edit(self):
         row = self.table.selected()
-        if row < 0 or row >= len(self.phrases):
+        if not 0 <= row < len(self.phrases):
             return
-        old_word, old_code = self.phrases[row]
-        word = self._ask("编辑词条", "词条内容：", old_word)
-        if word is None or not word.strip():
-            return
-        word = word.strip()
-        code = self._ask("编辑词条", f"「{word}」的五笔编码（1-4 位字母）：", old_code)
-        if code is None:
-            return
-        code = code.strip().lower()
-        if not (1 <= len(code) <= 4 and all("a" <= ch <= "y" for ch in code)):
-            ui.message(self, "五笔编码只能是 a-y 之间的 1-4 位字母。", "编码无效", "warn")
-            return
-        self.phrases[row] = (word, code)
-        self.refresh()
-        self.table.select(row)
-        self.cfg.write_phrases(self.phrases)
+        item = PhraseDialog(self, self.phrases[row]).show_modal()
+        if item and item != self.phrases[row]:
+            self.phrases[row] = item
+            self.refresh()
+            self.table.select(row)
 
     def delete(self):
         row = self.table.selected()
@@ -697,7 +735,6 @@ class PhrasePage(Page):
         self.refresh()
         if self.phrases:
             self.table.select(min(row, len(self.phrases) - 1))
-        self.cfg.write_phrases(self.phrases)
 
     def move_item(self, delta):
         row = self.table.selected()
@@ -707,7 +744,6 @@ class PhrasePage(Page):
         self.phrases[row], self.phrases[target] = self.phrases[target], self.phrases[row]
         self.refresh()
         self.table.select(target)
-        self.cfg.write_phrases(self.phrases)
 
     def pin(self):
         row = self.table.selected()
@@ -717,14 +753,12 @@ class PhrasePage(Page):
         self.phrases.insert(0, item)
         self.refresh()
         self.table.select(0)
-        self.cfg.write_phrases(self.phrases)
 
 
 # ---------------------------------------------------------------- 05 自定义词序
 class ShadowPage(Page):
     title = "自定义词序"
-    desc = ("在候选框上右键「置顶」、或按 Ctrl+数字 做的调整都会记录在这里。"
-            "删掉某条规则，该编码就回到词库原本的顺序。")
+    desc = "管理当前方案的候选置顶规则。删除规则后立即生效。"
 
     def build(self):
         super().build()
@@ -739,39 +773,34 @@ class ShadowPage(Page):
         self.btn_refresh = Button(self, "刷新", (0, 0, 80, 34), on_click=self.load_rules)
         self.btn_reset = Button(self, "恢复默认词序", (0, 0, 124, 34), kind="primary",
                                 on_click=self.reset)
-        self.lbl_empty = Label(self, "当前方案还没有任何调序规则。", (0, 0, 600, 20),
-                               px=12, color=ui.MUTED)
+        self.empty = EmptyList(self, "当前方案暂无调序规则", "输入时右键选择「置顶」，或按 Ctrl + 数字调整候选顺序。")
         self.hint_tip = Label(
-            self, "提示：调序规则按「编码」独立生效 —— 改 wqiy 不影响其它编码。"
-                  "规则存放在用户目录的 shadow_<方案>.yaml，删掉整个文件等于全部恢复默认。"
-                  "这里改完立刻生效，不需要重新部署。",
+            self, "「删除该编码」会清除这个编码下的所有调序规则，其他编码不受影响。",
             (PAD, 0, 700, 60), px=12, color=ui.MUTED, multiline=True)
 
     def layout(self, width):
         super().layout(width)
         cw = self.cw
-        self.lbl_desc.move(PAD, 56, cw, 40)
+        self.lbl_desc.move(PAD, 62, cw, 40)
         y = 104
         self.lbl_schema.move(PAD, y + 7, 40, 20)
         self.combo_schema.move(PAD + 44, y, 190, 30)
         table_y = y + 46
         table_h = 300
         self.table.move(PAD, table_y, cw, table_h)
-        self.table.resize_columns([130, cw - 210, 70])
+        self.table.resize_columns([130, cw - 222, 70])
         by = table_y + table_h + 14
         x = PAD
         for button, w in ((self.btn_del, 96), (self.btn_code, 110), (self.btn_refresh, 80)):
             button.move(x, by, w, 34)
             x += w + 8
         self.btn_reset.move(PAD + cw - 124, by, 124, 34)
-        self.lbl_empty.move(PAD, by + 44, cw, 20)
-        self.hint_tip.move(PAD, by + 70, cw, 60)
-        self.content_height = by + 70 + 64
+        self.empty.move(PAD, table_y, cw, table_h)
+        self.hint_tip.move(PAD, by + 50, cw, 40)
+        self.content_height = by + 100
 
     def load(self):
-        index = self.combo_schema.data()
-        if index is None:
-            self.combo_schema.set_by_data(self.cfg.current_schema())
+        self.combo_schema.set_by_data(self.cfg.current_schema())
         self.load_rules()
 
     def schema(self):
@@ -784,7 +813,10 @@ class ShadowPage(Page):
             for i, word in enumerate(words):
                 rows.append((code, word, i + 1))
         self.table.set_rows(rows)
-        self.lbl_empty.show(not rows)
+        self.empty.show(not rows)
+        self.table.show(bool(rows))
+        for button in (self.btn_del, self.btn_code, self.btn_reset):
+            button.enable(bool(rows))
 
     def _save(self):
         if not self.cfg.write_shadow(self.schema(), self.rules):
@@ -861,14 +893,14 @@ class HotkeyPage(Page):
         self.hint_tip = Label(
             self, "数字键选词、空格上屏、Esc 清空与 PgUp / PgDn 保留为基础输入键。"
                   "Win＋空格切换输入法由 Windows 管理。Ctrl＋数字用于候选置顶。"
-                  "切换方案不占用快捷键（F4 容易误触），请到「方案」页切换。",
+                  "切换方案不占用快捷键（F4 容易误触），请到「常用设置」切换。",
             (PAD, 0, 700, 60), px=12, color=ui.MUTED, multiline=True)
 
     def layout(self, width):
         super().layout(width)
         cw = self.cw
-        self.hint_tip.move(PAD, 88, cw, 36)
-        y = 138
+        self.hint_tip.move(PAD, 90, cw, 56)
+        y = 152
         field_w = 150
         clear_w = 42
         for group in self.groups:
@@ -890,6 +922,7 @@ class HotkeyPage(Page):
 
     def load(self):
         import hotkeys
+        self.hide_error()
         try:
             values = hotkeys.load(self.cfg.dir, self.cfg.current_schema())
             self.snapshot = values
@@ -922,6 +955,8 @@ class HotkeyPage(Page):
     def show_error(self, text):
         self.msg.set_text(text)
         self.msg.show()
+        if self.app.current == 5:
+            self.set_offset(self.content_h)
 
     def hide_error(self):
         self.msg.set_text("")
@@ -963,6 +998,7 @@ class BackupPage(Page):
     def layout(self, width):
         super().layout(width)
         cw = self.cw
+        self.hint_backup.move(PAD, 122, cw, 22)
         self.btn_export.move(PAD, 154, 110, 36)
         self.btn_import.move(PAD + 120, 154, 110, 36)
         self.btn_check.move(PAD, 300, 120, 36)
@@ -977,6 +1013,9 @@ class BackupPage(Page):
             pass
 
     def export(self):
+        if self.app.has_changes() and not ui.confirm(
+                self, "备份仅包含已保存的配置，是否继续导出？", "导出配置"):
+            return
         name = "青石五笔配置-" + datetime.datetime.now().strftime("%Y%m%d") + ".qingshi.zip"
         path = ui.save_file(self, "导出青石配置", name,
                             "青石配置备份 (*.qingshi.zip)\0*.qingshi.zip\0ZIP 文件 (*.zip)\0*.zip\0\0")
@@ -1008,10 +1047,14 @@ class BackupPage(Page):
             return
         self.lbl_result.set_text("已导入：" + os.path.basename(path))
         ui.message(self, "配置已恢复，正在重启输入法服务…", "导入完成")
-        run_with_busy(self, "正在应用配置", "正在重启输入法服务…", "重启后新配置才会生效。",
+        ok = run_with_busy(self, "正在应用配置", "正在重启输入法服务…", "重启后新配置才会生效。",
                       lambda: self.cfg.restart_server())
         self.app.load()
-        self.app.footer.set_status("配置已导入并生效。", "ok")
+        if ok:
+            self.app.footer.set_status("配置已导入并生效。", "ok")
+        else:
+            self.app.retry = self.app.restart_pending = True
+            self.app.footer.set_status("配置已导入，服务重启失败。请重新应用。", "err")
 
     def check(self, manual):
         def task():
@@ -1087,62 +1130,98 @@ class AboutPage(Page):
         ui.message(self, "未找到许可文件目录。", "查看许可", "warn")
 
 
-class AskDialog(Panel):
-    """单行文本输入对话框。"""
+class PhraseDialog(Panel):
+    """Keep both fields available when validation fails."""
 
-    cls = "QSAsk"
+    cls = "QSPhraseDialog"
     popup = True
 
-    @classmethod
-    def ask(cls, parent, title, prompt, default=""):
-        ui.register_class("QSAsk")
-        dlg = cls.__new__(cls)
-        dlg.children = []
-        dlg.bg = ui.BG_PANEL
-        dlg.scroll = False
-        dlg.offset = 0
-        dlg.content_h = 0
-        dlg.combo_item_h = 26
-        dlg._brush = None
-        dlg.title = title
-        dlg.prompt = prompt
-        dlg.result = None
-        ui.Widget.__init__(dlg, parent, "", (0, 0, 420, 168),
-                           style=w32.WS_POPUP | w32.WS_BORDER | w32.WS_CLIPCHILDREN)
-        dlg.label = Label(dlg, prompt, (20, 18, 380, 22), px=13)
-        dlg.edit = ui.Edit(dlg, default, (20, 48, 380, 32), px=13)
-        dlg.ok = Button(dlg, "确定", (0, 0, 88, 32), kind="primary",
-                        on_click=lambda: dlg.finish(True))
-        dlg.cancel = Button(dlg, "取消", (0, 0, 88, 32), on_click=lambda: dlg.finish(False))
-        dlg.ok.move(420 - 20 - 88, 116, 88, 32)
-        dlg.cancel.move(420 - 20 - 88 - 8 - 88, 116, 88, 32)
-        dlg.show_modal()
-        return dlg.result
+    def __init__(self, page, original=None):
+        ui.register_class(self.cls)
+        self.children = []
+        self.bg = ui.BG_PANEL
+        self.scroll = False
+        self._brush = None
+        self.original = original
+        self.page = page
+        self.result = None
+        title = "编辑词条" if original else "添加词条"
+        style = w32.WS_POPUP | w32.WS_CAPTION | w32.WS_SYSMENU | w32.WS_CLIPCHILDREN
+        self.size = ui.client_window_size(448, 242, style)
+        ui.Widget.__init__(self, page.app, title, (0, 0, 448, 242), style=style)
+        word, code = original or ("", "")
+        Label(self, "词条内容", (24, 32, 76, 24))
+        Label(self, "五笔编码", (24, 86, 76, 24))
+        self.word = ui.Edit(self, word, (112, 32, 302, 22))
+        self.code = ui.Edit(self, code, (112, 86, 302, 22))
+        self.hint = Label(self, "输入 1 至 4 位字母（a–y）", (102, 126, 322, 24), px=12, color=ui.MUTED)
+        self.cancel = Button(self, "取消", (248, 184, 84, 36), on_click=self.close)
+        self.ok = Button(self, "确定", (340, 184, 84, 36), kind="primary", on_click=self.submit)
 
     def show_modal(self):
         owner = self.parent.hwnd
         rect = w32.RECT()
         user32.GetWindowRect(owner, ctypes.byref(rect))
-        w, h = s(420), s(168)
+        w, h = self.size
         x = rect.left + (rect.right - rect.left - w) // 2
         y = rect.top + (rect.bottom - rect.top - h) // 2
-        user32.SetWindowPos(self.hwnd, w32.HWND_TOPMOST, x, y, w, h, w32.SWP_SHOWWINDOW)
         user32.EnableWindow(owner, False)
-        user32.SetFocus(self.edit.hwnd)
+        user32.SetWindowPos(self.hwnd, None, x, y, w, h, w32.SWP_SHOWWINDOW)
+        user32.SetFocus(self.word.hwnd)
         msg = w32.MSG()
         while user32.IsWindow(self.hwnd):
-            if not user32.GetMessageW(ctypes.byref(msg), None, 0, 0):
+            if user32.GetMessageW(ctypes.byref(msg), None, 0, 0) <= 0:
                 break
+            if msg.message == w32.WM_KEYDOWN:
+                if msg.wParam == 27:
+                    self.close()
+                    continue
+                if msg.wParam == 13 and user32.GetFocus() == self.word.hwnd:
+                    user32.SetFocus(self.code.hwnd)
+                    continue
+                if msg.wParam == 13 and user32.GetFocus() == self.code.hwnd:
+                    self.submit()
+                    continue
+                if ui.navigate(msg, [self.word, self.code, self.cancel, self.ok]):
+                    continue
             user32.TranslateMessage(ctypes.byref(msg))
             user32.DispatchMessageW(ctypes.byref(msg))
+        return self.result
 
-    def finish(self, ok):
-        self.result = self.edit.get_text() if ok else None
+    def on_message(self, msg, wparam, lparam):
+        if msg == w32.WM_CLOSE:
+            self.close()
+            return 0
+        if msg == w32.WM_COMMAND:
+            self.invalidate()
+        return super().on_message(msg, wparam, lparam)
+
+    def close(self):
         user32.EnableWindow(self.parent.hwnd, True)
         user32.DestroyWindow(self.hwnd)
 
+    def reject(self, field, reason):
+        self.hint.color = 0xA52626
+        self.hint.set_text(reason)
+        user32.SetFocus(field.hwnd)
+
+    def submit(self):
+        word = self.word.get_text().strip()
+        code = self.code.get_text().strip().lower()
+        if not word or word.startswith("#") or any(c in word for c in "\t\r\n"):
+            return self.reject(self.word, "请填写有效词条，不能以 # 开头或包含制表符。")
+        if not 1 <= len(code) <= 4 or not all("a" <= c <= "y" for c in code):
+            return self.reject(self.code, "五笔编码只能包含 1 至 4 位字母（a–y）。")
+        if (word, code) != self.original and (word, code) in self.page.phrases:
+            return self.reject(self.code, "这个词条和编码已存在。")
+        self.result = (word, code)
+        self.close()
+
     def paint(self, g, width, height):
-        ui.w32.line(g, 0, 96, width, 96, ui.BORDER)
+        for field, y in ((self.word, 24), (self.code, 78)):
+            border = ui.TEXT if user32.GetFocus() == field.hwnd else ui.CARD_BORDER
+            w32.round_fill(g, (s(102), s(y), s(424), s(y + 38)), s(5), ui.FIELD_BG, border)
+        w32.line(g, 0, s(164), width, s(164), ui.BORDER)
 
 
 PAGES = [CommonPage, AppearancePage, DictPage, PhrasePage, ShadowPage,

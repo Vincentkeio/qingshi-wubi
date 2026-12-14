@@ -11,8 +11,7 @@ from .ui import Panel, Label, Button
 user32 = w32.user32
 gdi32 = w32.gdi32
 
-NAV_W = 204
-TOP_H = 74
+NAV_W = 206
 FOOTER_H = 70
 MIN_W = 900
 MIN_H = 620
@@ -35,101 +34,59 @@ user32.SetTimer.argtypes = [wt.HWND, ctypes.c_size_t, wt.UINT, ctypes.c_void_p]
 user32.KillTimer.argtypes = [wt.HWND, ctypes.c_size_t]
 
 
-class TopBar(Panel):
-    """品牌栏：左 logo + 名称，右版本号。"""
+class NavItem(Button):
+    """Use the Windows symbol font alongside native button labels."""
+    ICONS = ("\ue713", "\ue790", "\ue82d", "\ue70f", "\ue8cb", "\ue765", "\ue895", "\ue946")
 
-    def __init__(self, parent, rect, version):
-        self.version = version
-        super().__init__(parent, rect, bg=ui.BG_APP)
+    def __init__(self, nav, index, name):
+        self.index = index
+        super().__init__(nav, name, on_click=lambda: nav.on_select(index))
 
-    def paint(self, g, width, height):
-        ui.brand_mark(g, 30, 20, 42)
-        ui.w32.text(g, "青石五笔输入法", (ui.s(84), ui.s(20), ui.s(360), ui.s(42)),
-                    ui.FONTS.get(16, w32.FW_SEMIBOLD), ui.TEXT_STRONG)
-        ui.w32.text(g, "五笔输入与外观设置", (ui.s(84), ui.s(44), ui.s(360), ui.s(62)),
-                    ui.FONTS.get(12), ui.MUTED)
-        ui.w32.text(g, f"设置中心　v{self.version}", (width - ui.s(220), ui.s(26),
-                                                    width - ui.s(32), ui.s(56)),
-                    ui.FONTS.get(12), ui.MUTED, w32.DT_RIGHT | w32.DT_VCENTER | w32.DT_SINGLELINE)
+    def draw_item(self, di):
+        g = w32.Gdi(di.hDC)
+        w, h = di.rcItem.right, di.rcItem.bottom
+        active = self.index == self.parent.selected
+        bg = ui.PRIMARY if active else (ui.BTN_HOVER if self.hover else self.parent.bg)
+        fg = ui.BG_PANEL if active else ui.TEXT
+        s = ui.s
+        w32.fill(g, (0, 0, w, h), self.parent.bg)
+        w32.round_fill(g, (0, 0, w, h), s(7), ui.PRIMARY_HOVER if self.pressed else bg)
+        if self.pressed:
+            fg = ui.BG_PANEL
+        w32.text(g, self.ICONS[self.index], (s(14), 0, s(40), h),
+                 ui.FONTS.get(16, face="Segoe MDL2 Assets"), fg)
+        w32.text(g, self.text_value, (s(44), 0, w - s(6), h),
+                 ui.FONTS.get(13, w32.FW_SEMIBOLD if active else w32.FW_NORMAL), fg)
+        if di.itemState & ui.ODS_FOCUS:
+            w32.round_stroke(g, (s(3), s(3), w - s(3), h - s(3)), s(5), fg)
+        g.free()
 
 
 class Nav(Panel):
-    """左侧分类导航：白色卡片条目，底部带首次配置入口。"""
-
-    ITEM_H = 34
-    GAP = 12
-
-    def __init__(self, parent, rect, on_select, on_wizard):
-        self.items = list(NAV_ITEMS)
+    def __init__(self, parent):
+        super().__init__(parent, bg=ui.SIDEBAR)
         self.selected = 0
-        self.hover = -1
-        self.on_select = on_select
-        self.on_wizard = on_wizard
-        self.top = 51
-        self._track = ui.TRACKMOUSEEVENT(ctypes.sizeof(ui.TRACKMOUSEEVENT), ui.TME_LEAVE, None, 0)
-        super().__init__(parent, rect, bg=ui.BG_APP)
+        self.on_select = parent.switch
+        self.items = [NavItem(self, i, title) for i, title in enumerate(NAV_ITEMS)]
+        self.wizard = Button(self, "打开设置向导", on_click=parent.open_wizard)
 
-    def item_rect(self, index):
-        y = self.top + index * (self.ITEM_H + self.GAP)
-        return (ui.s(29), ui.s(y), ui.s(148), ui.s(self.ITEM_H))
-
-    def hit(self, x, y):
-        for i in range(len(self.items)):
-            l, t, w, h = self.item_rect(i)
-            if l <= x < l + w and t <= y < t + h:
-                return i
-        return -1
-
-    def on_message(self, msg, wparam, lparam):
-        if msg == w32.WM_MOUSEMOVE:
-            x, y = w32.loword(lparam), w32.signed_hiword(lparam)
-            idx = self.hit(x, y)
-            if idx != self.hover:
-                self.hover = idx
-                self.invalidate()
-            if self.hover >= 0:
-                self._track.hwndTrack = self.hwnd
-                user32.TrackMouseEvent(ctypes.byref(self._track))
-                user32.SetCursor(user32.LoadCursorW(None, wt.LPCWSTR(w32.IDC_HAND)))
-            return 0
-        if msg == w32.WM_MOUSELEAVE:
-            self.hover = -1
-            self.invalidate()
-            return 0
-        if msg == w32.WM_LBUTTONDOWN:
-            idx = self.hit(w32.loword(lparam), w32.signed_hiword(lparam))
-            if idx >= 0 and idx != self.selected:
-                self.select(idx)
-            return 0
-        return super().on_message(msg, wparam, lparam)
-
-    def select(self, index):
-        self.selected = index
+    def layout(self, height):
+        step = min(47, max(31, (height - 200) // 8))
+        for i, item in enumerate(self.items):
+            item.move(14, 100 + i * step + (12 if i >= 6 else 0), NAV_W - 28, step - 5)
+        self.wizard.move(18, height - 52, NAV_W - 36, 34)
         self.invalidate()
-        if self.on_select:
-            self.on_select(index)
 
     def paint(self, g, width, height):
-        ui.w32.text(g, "设置分类", (ui.s(34), ui.s(22), width - ui.s(20), ui.s(40)),
-                    ui.FONTS.get(11, w32.FW_SEMIBOLD), ui.MUTED)
-        for i, name in enumerate(self.items):
-            l, t, w, h = self.item_rect(i)
-            if i == self.selected:
-                ui.w32.round_fill(g, (l, t, l + w, t + h), ui.s(6), 0xE2E2E2)
-            else:
-                ui.w32.round_fill(g, (l, t + ui.s(2), l + w, t + h + ui.s(2)), ui.s(6), 0xE9E9E9)
-                ui.w32.round_fill(g, (l, t, l + w, t + h), ui.s(6), 0xEDEDED if i == self.hover else 0xF7F7F7)
-                ui.w32.line(g, l + ui.s(8), t + h - 1, l + w - ui.s(8), t + h - 1, 0xE4E4E4)
-            ui.w32.text(g, name, (l + ui.s(17), t, l + w - ui.s(8), t + h),
-                        ui.FONTS.get(13, w32.FW_SEMIBOLD if i == self.selected else w32.FW_NORMAL),
-                        ui.TEXT, w32.DT_LEFT | w32.DT_VCENTER | w32.DT_SINGLELINE)
-        y = height / ui.SCALE - 154
-        ui.w32.text(g, "首次配置", (ui.s(36), ui.s(y), width - ui.s(24), ui.s(y + 22)),
-                    ui.FONTS.get(14, w32.FW_SEMIBOLD), ui.TEXT)
-        ui.w32.text(g, "按步骤选择方案与候选窗\n样式", (ui.s(36), ui.s(y + 27), width - ui.s(24), ui.s(y + 61)),
-                    ui.FONTS.get(12), ui.MUTED, w32.DT_LEFT | w32.DT_WORDBREAK | w32.DT_NOPREFIX)
-        ui.w32.text(g, "v" + ui.APP_VERSION, (ui.s(34), height - ui.s(34), width - ui.s(20),
-                                              height - ui.s(12)), ui.FONTS.get(12), ui.MUTED)
+        s = ui.s
+        ui.brand_mark(g, 24, 26, 38)
+        w32.text(g, "青石五笔", (s(73), s(23), width, s(46)),
+                 ui.FONTS.get(17, w32.FW_SEMIBOLD), ui.TEXT_STRONG)
+        w32.text(g, "设置中心  v" + ui.APP_VERSION, (s(74), s(47), width, s(66)),
+                 ui.FONTS.get(11), ui.MUTED)
+        w32.line(g, width - 1, 0, width - 1, height, ui.BORDER)
+        for y in (s(82), self.items[6].base[1] - s(9), height - s(70)):
+            w32.line(g, s(20), y, width - s(20), y, ui.BORDER)
 
 
 class Footer(Panel):
@@ -140,12 +97,14 @@ class Footer(Panel):
         self.btn_apply = Button(self, "应用", (0, 0, 80, 36), kind="normal", on_click=on_apply)
         self.btn_ok = Button(self, "确定", (0, 0, 80, 36), kind="primary", on_click=on_ok)
 
+    def paint(self, g, width, height):
+        w32.line(g, 0, 0, width, 0, ui.BORDER)
+
     def layout(self, width):
-        y = 14
-        self.btn_ok.move(width - 32 - 58, y, 58, 36)
-        self.btn_apply.move(width - 32 - 58 * 2 - 6, y, 58, 36)
-        self.btn_cancel.move(width - 32 - 58 * 3 - 12, y, 58, 36)
-        self.status.move(28, 0, max(120, width - 380), FOOTER_H)
+        self.btn_ok.move(width - 112, 17, 84, 36)
+        self.btn_apply.move(width - 204, 17, 84, 36)
+        self.btn_cancel.move(width - 296, 17, 84, 36)
+        self.status.move(28, 24, max(120, width - 336), 24)
 
     def set_status(self, text, kind="muted"):
         self.status.set_text(text)
@@ -273,16 +232,16 @@ class App:
             w32.CW_USEDEFAULT, w32.CW_USEDEFAULT, window_w, window_h,
             None, None, w32.kernel32.GetModuleHandleW(None), None)
         ui.BY_HWND[self.hwnd] = self
-        self.top = TopBar(self, (0, 0, 0, TOP_H), APP_VER)
-        self.nav = Nav(self, (0, TOP_H, NAV_W, 0), self.switch, self.open_wizard)
+        self.nav = Nav(self)
         self.footer = Footer(self, (0, 0, 0, FOOTER_H), self.ok, self.apply, self.close)
-        self.wizard = Button(self.nav, "打开设置向导", (0, 0, 194, 38), on_click=self.open_wizard)
         for factory in PAGES:
             page = factory(self)
             page.show(False)
             self.pages.append(page)
         self.current = -1
-        self.phrase_snapshot = []
+        self.revision = None
+        self.retry = False
+        self.relayout()
         self.switch(0)
         self.load()
         ui.center_on_monitor(self.hwnd, window_w, window_h, fit=True)
@@ -331,6 +290,9 @@ class App:
             info.ptMinTrackSize.y = ui.s(MIN_H)
             return 0
         if msg == w32.WM_CLOSE:
+            if self.has_changes() and not ui.confirm(
+                    self, "仍有未应用的修改。放弃修改并关闭设置中心吗？", "关闭设置"):
+                return 0
             user32.DestroyWindow(self.hwnd)
             return 0
         if msg == w32.WM_DESTROY:
@@ -342,22 +304,22 @@ class App:
     def relayout(self):
         rc = w32.RECT()
         user32.GetClientRect(self.hwnd, ctypes.byref(rc))
-        w, h = rc.right, rc.bottom
-        self.top.move(0, 0, w / (ui.SCALE or 1), TOP_H)
-        self.nav.move(0, TOP_H, NAV_W, h / (ui.SCALE or 1) - TOP_H - FOOTER_H)
-        self.footer.move(0, h / (ui.SCALE or 1) - FOOTER_H, w / (ui.SCALE or 1), FOOTER_H)
-        self.footer.layout(int(w / (ui.SCALE or 1)))
-        nav_h = self.nav.base[3] / (ui.SCALE or 1)
-        self.nav.ITEM_H, self.nav.GAP = (28, 4) if nav_h < 550 else (34, 12)
-        self.wizard.move(36, nav_h - 90, 142, 36)
-        for page in self.pages:
-            page.move(NAV_W, TOP_H, w / (ui.SCALE or 1) - NAV_W,
-                      h / (ui.SCALE or 1) - TOP_H - FOOTER_H)
-            page.layout(int(w / (ui.SCALE or 1) - NAV_W))
-            page.set_content(page.content_height)
-        # Resizing must also repaint the custom sidebar and brand strip.
-        self.nav.invalidate()
-        self.top.invalidate()
+        w, h = int(rc.right / ui.SCALE), int(rc.bottom / ui.SCALE)
+        if not w or not h:
+            return
+        self.nav.move(0, 0, NAV_W, h)
+        self.nav.layout(h)
+        self.footer.move(NAV_W, h - FOOTER_H, w - NAV_W, FOOTER_H)
+        self.footer.layout(w - NAV_W)
+        if self.current >= 0:
+            self.layout_page(self.pages[self.current], w, h)
+
+    def layout_page(self, page, w, h):
+        page.move(NAV_W, 0, w - NAV_W, h - FOOTER_H)
+        page.layout(w - NAV_W)
+        page.set_content(page.content_height)
+        page.set_offset(page.offset)
+        page.invalidate()
 
     def switch(self, index):
         if index == self.current:
@@ -366,21 +328,43 @@ class App:
             self.pages[self.current].show(False)
         self.current = index
         self.nav.selected = index
-        self.nav.invalidate()
+        for item in self.nav.items:
+            item.invalidate()
         page = self.pages[index]
-        page.show(True)
         page.set_offset(0)
         rc = w32.RECT()
         user32.GetClientRect(self.hwnd, ctypes.byref(rc))
-        page.layout(int(rc.right / (ui.SCALE or 1) - NAV_W))
-        page.set_content(page.content_height)
-        page.invalidate()
+        self.layout_page(page, int(rc.right / ui.SCALE), int(rc.bottom / ui.SCALE))
+        page.show(True)
         page.on_show()
 
     def open_wizard(self):
         from .wizard import open_wizard
+        if self.has_changes() and not ui.confirm(
+                self, "完成向导后会放弃尚未应用的修改。继续打开向导吗？", "设置向导"):
+            return
         open_wizard(self, self.cfg)
-        self.load()
+
+    def navigate(self, msg):
+        focused = ui.BY_HWND.get(user32.GetFocus())
+        if getattr(focused, "recording", False):
+            return False
+        if isinstance(focused, NavItem) and msg.wParam in (0x26, 0x28):
+            index = (focused.index + (1 if msg.wParam == 0x28 else -1)) % len(self.pages)
+            self.switch(index)
+            user32.SetFocus(self.nav.items[index].hwnd)
+            return True
+        if msg.wParam == 9 and user32.GetKeyState(0x11) & 0x8000:
+            delta = -1 if user32.GetKeyState(0x10) & 0x8000 else 1
+            self.switch((self.current + delta) % len(self.pages))
+            user32.SetFocus(self.nav.items[self.current].hwnd)
+            return True
+        if msg.wParam not in (9, 13):
+            return False
+        page = self.pages[self.current]
+        controls = [self.nav.items[self.current], *ui.tab_stops(page),
+                    *ui.tab_stops(self.footer), self.nav.wizard]
+        return ui.navigate(msg, controls)
 
     def close(self):
         user32.PostMessageW(self.hwnd, w32.WM_CLOSE, 0, 0)
@@ -389,19 +373,44 @@ class App:
     def load(self):
         for page in self.pages:
             page.load()
+        self.phrase_snapshot = self.pages[3].phrases.copy()
+        self.revision = self.settings_state()
+        self.retry = False
+        self.deploy_pending = False
+        self.restart_pending = False
+        self.dirty = False
+        self.footer.set_status(self.summary())
+
+    def summary(self):
+        common, appearance = self.pages[:2]
+        schema = common.cards.get(common.schema)
+        theme = self.cfg.SKINS[appearance.theme]["name"]
+        return f"{schema.name if schema else common.schema}   ·   {theme}"
+
+    def settings_state(self):
+        common, appearance, _, phrases, _, hot = self.pages[:6]
+        return (common.collect(), appearance.collect(), phrases.phrases != self.phrase_snapshot, hot.values())
+
+    def has_changes(self):
+        return self.revision is not None and self.settings_state() != self.revision
+
+    def refresh_status(self):
+        changed = self.has_changes()
+        if changed != self.dirty:
+            self.dirty = changed
+            self.footer.set_status("有未应用的修改" if changed else
+                                   ("应用未完成，请重试" if self.retry else self.summary()))
 
     def ok(self):
-        if self.apply(silent=True):
+        if (not self.retry and not self.has_changes()) or self.apply():
             self.close()
 
-    def apply(self, silent=False):
+    def apply(self):
         """点「应用」：写配置 → 按需部署 / 重启服务。"""
         import hotkeys
-        from rime_config import apply_plan
         from fixed_order import ensure_fixed_order
 
         self.footer.set_status("正在保存…")
-        pump()
         try:
             values = self.collect()
         except ValueError as error:
@@ -409,19 +418,22 @@ class App:
             self.footer.set_status("保存失败：请检查填写内容", "err")
             return False
         cfg = self.cfg
-        before = cfg.weasel_style()
         hot = values["hotkeys"]
         try:
             shortcut_values = hotkeys.validate(hot.values())
         except ValueError as error:
             self.switch(5)
             hot.show_error(str(error))
+            self.footer.set_status("快捷键有冲突，请检查后重试", "err")
             ui.message(self, str(error), "快捷键未保存", "warn")
             return False
         shift_commit = values["shift_commit"] and "Shift" in shortcut_values["ascii_mode"]
         shortcuts_changed = (shortcut_values != hot.snapshot or
                              shift_commit != hot.shift_snapshot)
         try:
+            phrases_changed = values["phrases"] != self.phrase_snapshot
+            if phrases_changed and cfg.read_phrases() != self.phrase_snapshot:
+                raise ValueError("词条已在其他窗口更新。为避免覆盖，请重新打开设置中心后再编辑。")
             cfg.write_default(values["schema"], values["page_size"])
             cfg.write_schema_switches(values["schema"], {
                 "traditional": values["traditional"],
@@ -430,65 +442,55 @@ class App:
                 "shift_commit": values["shift_commit"],
                 "shift_toggle": "Shift" in shortcut_values["ascii_mode"],
             })
-            cfg.set_shift_letter_direct(values["shift_direct"])
-            cfg.set_no_candidate_beep(values["beep"])
-            cfg.set_auto_commit_unique(values["auto_commit"])
+            if not (cfg.set_shift_letter_direct(values["shift_direct"]) and
+                    cfg.set_no_candidate_beep(values["beep"]) and
+                    cfg.set_auto_commit_unique(values["auto_commit"])):
+                raise OSError("无法写入当前用户的输入设置，请检查注册表权限。")
             cfg.set_symbols_direct(values["symbols_direct"])
+            cfg.set_digit_separator(values["digit_separator"])
             cfg.write_weasel(values["style"])
             ensure_fixed_order(cfg.dir)
             if shortcuts_changed or cfg.exists(hotkeys.FILE):
                 hotkeys.apply(cfg.dir, shortcut_values, values["shift_commit"])
+            if phrases_changed:
+                cfg.write_phrases(values["phrases"])
+                self.phrase_snapshot = values["phrases"].copy()
+                self.restart_pending = True
         except Exception as error:      # noqa: BLE001
             ui.message(self, str(error), "保存失败", "error")
             self.footer.set_status("保存失败", "err")
             return False
 
-        appearance_changed = cfg.weasel_style() != before
-        phrases_changed = values["phrases"] != self.phrase_snapshot
-        needs_deploy = cfg.appearance_needs_deploy()
-        plan = apply_plan(appearance_changed, phrases_changed, needs_deploy)
+        self.retry = True
+        self.revision = self.settings_state()
+        self.dirty = False
+        self.restart_pending |= shortcuts_changed
 
-        if shortcuts_changed or hotkeys.needs_deploy(cfg.dir) or cfg.symbols_need_deploy(values["symbols_direct"]):
+        def activate():
+            # Deployment checks parse several large YAML files. Keep them off the UI thread.
+            engine_changed = (shortcuts_changed or hotkeys.needs_deploy(cfg.dir) or
+                              cfg.symbols_need_deploy(values["symbols_direct"]) or
+                              cfg.digit_separator_need_deploy(values["digit_separator"]))
+            self.restart_pending |= engine_changed
+            if self.deploy_pending or engine_changed or cfg.appearance_needs_deploy():
+                self.deploy_pending = True
+                if not cfg.deploy(wait=True):
+                    return False
+                self.deploy_pending = False
+            return cfg.restart_server() if self.restart_pending else cfg.reload(wait=True)
+
+        try:
             ok = run_with_busy(self, "正在应用设置", "正在更新输入法配置…",
-                               "完成后，三套五笔方案会使用新的设置。",
-                               lambda: cfg.deploy(wait=True) and cfg.restart_server())
-            if ok:
-                hot.snapshot = shortcut_values
-                hot.shift_snapshot = shift_commit
-                self.phrase_snapshot = list(values["phrases"])
-            text = ("设置已保存并生效。" if ok else
-                    "设置已保存，但没有完成应用；请再次点击「应用」重试。")
-        elif plan == "restart":
-            ok = run_with_busy(self, "正在应用词条", "正在重启输入法服务…",
-                               "自定义词条是稳定词典，服务重启后才会出现在候选里。",
-                               lambda: cfg.restart_server())
-            self.phrase_snapshot = list(values["phrases"])
-            text = ("词条已保存，输入法服务已重启，新词条会出现在候选里。" if ok else
-                    "词条已保存，但服务没能重启；重新切换一次输入法后新词条才生效。")
-        elif appearance_changed:
-            def refresh():
-                if needs_deploy:
-                    cfg.deploy(wait=True)
-                return cfg.reload(wait=True)
-            ok = run_with_busy(self, "正在应用外观", "正在刷新候选窗样式…",
-                               "配色、字体和圆角会直接应用到已经打开的候选窗，不用重启。",
-                               refresh)
-            text = ("外观已保存并立即生效，继续打字就能看到新候选窗。" if ok else
-                    "外观已保存；输入法服务当前没有运行，下次打字时会自动读取新外观。")
-        elif needs_deploy:
-            ok = run_with_busy(self, "正在应用外观", "正在更新候选窗外观…",
-                               "完成后，现有输入会话会重新读取所选配色。",
-                               lambda: cfg.deploy(wait=True))
-            text = "配置已保存并立即生效。" if ok else "配置已保存，但部署没有完成。"
-        else:
-            ok = cfg.reload(wait=True)
-            text = ("配置已保存并立即生效。" if ok else
-                    "配置已保存，但输入法服务当前没有运行；下次打字时它会自动读取新设置。")
-
-        self.footer.set_status(text, "ok" if ok else "err")
-        if not silent:
-            ui.message(self, text, "已应用", "info")
+                               "正在检查配置并应用修改，请稍候。",
+                               activate)
+        except Exception as error:
+            ui.message(self, str(error), "设置已保存，应用失败", "warn")
+            ok = False
+        if not ok:
+            self.footer.set_status("已保存，应用未完成。请点击「应用」重试。", "err")
+            return False
         self.load()
+        self.footer.set_status("已保存并应用", "ok")
         return True
 
     def collect(self):

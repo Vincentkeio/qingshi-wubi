@@ -47,7 +47,10 @@ class Wizard(Panel):
                                  on_change=self._theme_changed)
         self.spin_page = Stepper(self, (0, 0, 112, 32), low=3, high=10,
                                  value=cfg.page_size(), suffix=" 个")
-        self.preview = None
+        from .pages import CandidatePreview
+        self.preview = CandidatePreview(self)
+        self.spin_page.on_change = self._theme_changed
+        self.combo_theme.set_by_data(self.style["color_scheme"])
         self.layout_all()
         self._sync()
 
@@ -62,22 +65,28 @@ class Wizard(Panel):
         self.invalidate()
 
     def _theme_changed(self, _data):
-        self.invalidate()
+        self.preview.update_style(dict(self.style, color_scheme=self.combo_theme.data(),
+                                       page_size=self.spin_page.value(), horizontal=True))
 
     def layout_all(self):
-        height = int(self.base[3] / (ui.SCALE or 1))
+        rect = w32.RECT()
+        user32.GetClientRect(self.hwnd, ctypes.byref(rect))
+        height = int(rect.bottom / ui.SCALE)
+        width = int(rect.right / ui.SCALE)
+        card_w = (width - 92) // 3
         for index, sid in enumerate(("wubi86", "wubi98", "wubi06")):
-            self.cards[sid].move(36 + index * 196, 150, 186, 100)
-        self.combo_theme.move(36, 182, 240, 32)
-        self.spin_page.move(320, 182, 112, 32)
-        self.btn_back.move(660 - 36 - 90 - 10 - 90, height - 56, 90, 36)
-        self.btn_next.move(660 - 36 - 90, height - 56, 90, 36)
+            self.cards[sid].move(36 + index * (card_w + 10), 150, card_w, 100)
+        self.combo_theme.move(36, 162, 240, 34)
+        self.spin_page.move(320, 162, 112, 34)
+        self.preview.move(36, 218, width - 72, height - 316)
+        self.btn_back.move(width - 226, height - 56, 90, 36)
+        self.btn_next.move(width - 126, height - 56, 90, 36)
 
     def _sync(self):
         for key, card in self.cards.items():
             card.set_checked(key == self.schema)
-        self.combo_theme.set_by_data(self.style["color_scheme"])
-        self.spin_page.set_value(self.cfg.page_size())
+        self._theme_changed(None)
+        self.preview.show(self.step == 1)
         for card in self.cards.values():
             card.show(self.step == 0)
         self.combo_theme.show(self.step == 1)
@@ -102,6 +111,13 @@ class Wizard(Panel):
         while user32.IsWindow(self.hwnd):
             if not user32.GetMessageW(ctypes.byref(msg), None, 0, 0):
                 break
+            if msg.message == w32.WM_KEYDOWN:
+                if msg.wParam == 27 and not user32.SendMessageW(self.combo_theme.hwnd, 0x0157, 0, 0):
+                    self.close()
+                    continue
+                if ui.navigate(msg, [*self.cards.values(), self.combo_theme, self.spin_page.edit,
+                                     self.btn_back, self.btn_next]):
+                    continue
             user32.TranslateMessage(ctypes.byref(msg))
             user32.DispatchMessageW(ctypes.byref(msg))
         if owner:
@@ -141,6 +157,10 @@ class Wizard(Panel):
                    "首次配置", "info" if ok else "warn")
         if self.parent_app:
             self.parent_app.load()
+            if not ok:
+                self.parent_app.retry = self.parent_app.restart_pending = True
+                self.parent_app.deploy_pending = True
+                self.parent_app.footer.set_status("部署未完成，请重新应用。", "err")
 
     def on_message(self, msg, wparam, lparam):
         if msg == w32.WM_CLOSE:
@@ -162,12 +182,12 @@ class Wizard(Panel):
         else:
             ui.w32.text(g, "选择候选窗样式", (ui.s(36), ui.s(52), width - ui.s(72), ui.s(84)),
                         ui.FONTS.get(21, w32.FW_SEMIBOLD), ui.TEXT_STRONG)
-            ui.w32.text(g, "左边选配色，右边设每页候选数量；之后可在「外观」页细调。",
+            ui.w32.text(g, "选择主题和每页候选数量。下方为横排示例。",
                         (ui.s(36), ui.s(88), width - ui.s(72), ui.s(112)),
                         ui.FONTS.get(12), ui.MUTED)
-            ui.w32.text(g, "候选窗主题", (ui.s(36), ui.s(150), ui.s(240), ui.s(172)),
+            ui.w32.text(g, "候选窗主题", (ui.s(36), ui.s(134), ui.s(240), ui.s(156)),
                         ui.FONTS.get(12, w32.FW_SEMIBOLD), ui.TEXT)
-            ui.w32.text(g, "每页数量", (ui.s(320), ui.s(150), ui.s(240), ui.s(172)),
+            ui.w32.text(g, "每页数量", (ui.s(320), ui.s(134), ui.s(480), ui.s(156)),
                         ui.FONTS.get(12, w32.FW_SEMIBOLD), ui.TEXT)
         ui.w32.line(g, ui.s(36), height - ui.s(76), width - ui.s(36), height - ui.s(76),
                     ui.BORDER)

@@ -356,7 +356,7 @@ class RECT(ctypes.Structure):
 
 
 class NMHDR(ctypes.Structure):
-    _fields_ = [("hwndFrom", HWND), ("idFrom", ctypes.c_size_t), ("code", wt.UINT)]
+    _fields_ = [("hwndFrom", HWND), ("idFrom", ctypes.c_size_t), ("code", ctypes.c_int)]
 
 
 class NMUPDOWN(ctypes.Structure):
@@ -410,6 +410,8 @@ user32.GetWindowRect.argtypes = [HWND, ctypes.POINTER(RECT)]
 user32.SetWindowPos.argtypes = [HWND, HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int,
                                 ctypes.c_int, wt.UINT]
 user32.InvalidateRect.argtypes = [HWND, ctypes.c_void_p, wt.BOOL]
+user32.RedrawWindow.argtypes = [HWND, ctypes.c_void_p, wt.HANDLE, wt.UINT]
+user32.RedrawWindow.restype = wt.BOOL
 user32.BeginPaint.argtypes = [HWND, ctypes.POINTER(PAINTSTRUCT)]
 user32.BeginPaint.restype = HDC
 user32.EndPaint.argtypes = [HWND, ctypes.POINTER(PAINTSTRUCT)]
@@ -421,6 +423,8 @@ user32.GetSystemMetrics.argtypes = [ctypes.c_int]
 user32.GetSystemMetrics.restype = ctypes.c_int
 user32.ShowWindow.argtypes = [HWND, ctypes.c_int]
 user32.EnableWindow.argtypes = [HWND, wt.BOOL]
+user32.IsWindow.argtypes = [HWND]
+user32.DestroyWindow.argtypes = [HWND]
 user32.SetFocus.argtypes = [HWND]
 user32.GetFocus.restype = HWND
 user32.MessageBoxW.argtypes = [HWND, wt.LPCWSTR, wt.LPCWSTR, wt.UINT]

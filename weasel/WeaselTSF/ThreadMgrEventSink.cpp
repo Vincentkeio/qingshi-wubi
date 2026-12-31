@@ -15,7 +15,10 @@ STDMETHODIMP WeaselTSF::OnSetFocus(ITfDocumentMgr* pDocMgrFocus,
 
   // 切到新输入框时先把服务连接建好，否则第一个按键会因为连接未就绪
   // 被直接放行给应用（表现为新窗口首字母只出字母、不进编码）。
-  _EnsureServerConnected();
+  if (pDocMgrFocus) {
+    _RestoreKeyboardOpen();
+    _EnsureServerConnected();
+  }
   if (pDocMgrFocus && _pTextEditSinkContext)
     _UpdateCompositionWindow(_pTextEditSinkContext);
 
@@ -33,11 +36,22 @@ STDMETHODIMP WeaselTSF::OnSetFocus(ITfDocumentMgr* pDocMgrFocus,
   return S_OK;
 }
 
+void WeaselTSF::_RefreshFocusedContext() {
+  com_ptr<ITfDocumentMgr> doc;
+  if (!_pThreadMgr || FAILED(_pThreadMgr->GetFocus(&doc)))
+    return;
+  _InitTextEditSink(doc);
+  if (doc)
+    _RestoreKeyboardOpen();
+}
+
 STDMETHODIMP WeaselTSF::OnPushContext(ITfContext* pContext) {
+  _RefreshFocusedContext();
   return S_OK;
 }
 
 STDMETHODIMP WeaselTSF::OnPopContext(ITfContext* pContext) {
+  _RefreshFocusedContext();
   return S_OK;
 }
 

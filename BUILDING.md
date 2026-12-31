@@ -2,7 +2,7 @@
 
 ## 本地构建
 
-v2.1.0 面向 Windows 10/11 x64。设置中心与安装器的版本号在 `gui/qingshi_version.py` 维护。发布时还需同步 weasel/include/QingshiVersion.h 并重新编译 WeaselServer。`QingshiSetup.exe` 是独立单文件安装包，内含设置中心及输入法运行时。安装与卸载共用同一程序入口。日常设置使用运行时目录中独立的 `settings/QingshiSettings.exe`，避免每次解压安装包。
+v2.1.2 面向 Windows 10/11 x64。设置中心与安装器的版本号在 `gui/qingshi_version.py` 维护。发布时还需同步 weasel/include/QingshiVersion.h 并重新编译 WeaselServer。修改输入组件后需同时重编 WeaselTSF。`QingshiSetup.exe` 是独立单文件安装包，内含设置中心及输入法运行时。安装与卸载共用同一程序入口。日常设置使用运行时目录中独立的 `settings/QingshiSettings.exe`，避免每次解压安装包。
 
 ## 获取源码
 
@@ -25,6 +25,17 @@ cd qingshi-wubi
 6. 执行 `weasel/build_ime.bat test`，构建 `qingshi_game.ime` 并验证窗口类、导出接口、UTF-16 结果和消息缓冲区。安装器先将此组件部署到 System32 并调用 ImmInstallIME，再从青石独立的系统目录注册 TSF，使其自动关联兼容布局；卸载仅移除青石自己的布局。
 
 子模块记录上游源码基线；实际随包 librime 二进制版本以 `release-manifest.json` 记录的 revision 为准。仓库不包含本机下载缓存、Boost 库、编译中间产物及用户数据。
+
+## 输入焦点回归测试
+
+在 x64 Native Tools 命令提示符中，从项目根目录运行以下命令。需要正在运行的青石服务、默认中文、Shift 切换、关闭全局英文模式和默认的键盘开关策略。测试程序直接加载指定 DLL，在本进程的 TSF 文档中调用按键接口，不注册 DLL，也不向其他窗口发送按键。
+
+```bat
+cl /EHsc /std:c++17 /utf-8 tests\tsf_focus.cpp user32.lib ole32.lib oleaut32.lib uuid.lib
+tsf_focus.exe weasel\output\weaselx64.dll
+```
+
+真实应用另测。升级后完全退出 Word 并重新打开，验证空白文档首字、连续切换文档、在正文和搜索框间切换，以及手动切换英文后再切回五笔。
 
 ## 打包安装器
 

@@ -432,8 +432,10 @@ void WeaselTSF::_UninitLanguageBar() {
 void WeaselTSF::_UpdateLanguageBar(weasel::Status stat) {
   if (!_pLangBarButton)
     return;
-  DWORD flags;
-  _GetCompartmentDWORD(flags, GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION);
+  DWORD flags = 0;
+  const HRESULT hr = _GetCompartmentDWORD(
+      flags, GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION);
+  const DWORD previous = flags;
   if (stat.ascii_mode)
     flags &= (~TF_CONVERSIONMODE_NATIVE);
   else
@@ -442,7 +444,8 @@ void WeaselTSF::_UpdateLanguageBar(weasel::Status stat) {
     flags |= TF_CONVERSIONMODE_FULLSHAPE;
   else
     flags &= (~TF_CONVERSIONMODE_FULLSHAPE);
-  _SetCompartmentDWORD(flags, GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION);
+  if (SUCCEEDED(hr) && (hr == S_FALSE || flags != previous))
+    _SetCompartmentDWORD(flags, GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION);
 
   _pLangBarButton->UpdateWeaselStatus(stat);
 }

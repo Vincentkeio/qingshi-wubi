@@ -5,9 +5,12 @@
 #include "CandidateList.h"
 #include "QingshiDiag.h"
 
-static weasel::KeyEvent prevKeyEvent;
-static BOOL prevfEaten = FALSE;
-static int keyCountToSimulate = 0;
+void WeaselTSF::_ResetKeyState() {
+  _testedContext.Release();
+  _prevKeyEvent = weasel::KeyEvent();
+  _prevEaten = FALSE;
+  _keyCountToSimulate = 0;
+}
 
 // 按键为什么被放行给应用 —— 每秒最多记一条，用来定位"某些程序里打不了字"。
 static void DiagKeyPassthrough(const wchar_t* reason) {
@@ -34,22 +37,6 @@ static bool QingshiShiftLetterDirect() {
 }
 
 void WeaselTSF::_ProcessKeyEvent(WPARAM wParam, LPARAM lParam, BOOL* pfEaten) {
-  // when _IsKeyboardDisabled don't eat the key,
-  // when keyboard closable and keyboard closed, don't eat the key
-  if ((_isToOpenClose && !_IsKeyboardOpen()) || _IsKeyboardDisabled()) {
-    DiagKeyPassthrough(_isToOpenClose && !_IsKeyboardOpen() ? L"keyboard-closed"
-                                                            : L"keyboard-disabled");
-    *pfEaten = FALSE;
-    return;
-  }
-
-  // if server connection is Not OK, don't eat it.
-  if (!_EnsureServerConnected()) {
-    DiagKeyPassthrough(L"no-server");
-    *pfEaten = FALSE;
-    return;
-  }
-
   // Shift + 字母：不交给输入法，让应用自己输出大写字母
   // 用 GetAsyncKeyState 读实时键态，GetKeyState 在 TSF 回调里可能滞后，
   // 会把 Shift 已松开的情况误判成按住，导致字母一直不进输入法。
@@ -124,17 +111,17 @@ void WeaselTSF::_ProcessKeyEvent(WPARAM wParam, LPARAM lParam, BOOL* pfEaten) {
       }
     }
 
-    if (!keyCountToSimulate)
+    if (!_keyCountToSimulate)
       *pfEaten = (BOOL)m_client.ProcessKeyEvent(ke);
-    if (!*pfEaten && !keyCountToSimulate)
-      DiagKeyPassthrough(L"rime-declined");
+    if (!*pfEaten && !_keyCountToSimulate)
+      DiagKeyPassthrough(_status.ascii_mode ? L"ascii-mode" : L"rime-declined");
 
     if (ke.keycode == ibus::Caps_Lock) {
-      if (prevKeyEvent.keycode == ibus::Caps_Lock && prevfEaten == TRUE &&
-          (ke.mask & ibus::RELEASE_MASK) && (!keyCountToSimulate)) {
+      if (_prevKeyEvent.keycode == ibus::Caps_Lock && _prevEaten == TRUE &&
+          (ke.mask & ibus::RELEASE_MASK) && (!_keyCountToSimulate)) {
         if ((GetKeyState(VK_CAPITAL) & 0x01)) {
           if (_committed || (!*pfEaten && _status.composing)) {
-            keyCountToSimulate = 2;
+            _keyCountToSimulate = 2;
             INPUT inputs[2];
             inputs[0].type = INPUT_KEYBOARD;
             inputs[0].ki = {VK_CAPITAL, 0, 0, 0, 0};
@@ -145,19 +132,22 @@ void WeaselTSF::_ProcessKeyEvent(WPARAM wParam, LPARAM lParam, BOOL* pfEaten) {
         }
         *pfEaten = TRUE;
       }
-      if (keyCountToSimulate)
-        keyCountToSimulate--;
+      if (_keyCountToSimulate)
+        _keyCountToSimulate--;
     }
 
-    prevfEaten = *pfEaten;
-    prevKeyEvent = ke;
+    _prevEaten = *pfEaten;
+    _prevKeyEvent = ke;
   }
 }
 
 STDMETHODIMP WeaselTSF::OnSetFocus(BOOL fForeground) {
-  if (fForeground)
+  _keyboardForeground = !!fForeground;
+  if (fForeground) {
+    _RestoreKeyboardOpen();
     m_client.FocusIn();
-  else {
+  } else {
+    _ResetKeyState();
     m_client.FocusOut();
     _AbortComposition();
   }
@@ -165,77 +155,62 @@ STDMETHODIMP WeaselTSF::OnSetFocus(BOOL fForeground) {
   return S_OK;
 }
 
-/* Some apps sends strange OnTestKeyDown/OnKeyDown combinations:
- *  Some sends OnKeyDown() only. (QQ2012)
- *  Some sends multiple OnTestKeyDown() for a single key event. (MS WORD 2010
- * x64)
- *
- * We assume every key event will eventually cause a OnKeyDown() call.
- * We use _fTestKeyDownPending to omit multiple OnTestKeyDown() calls,
- *  and for OnKeyDown() to check if the key has already been sent to the server.
- */
-
-STDMETHODIMP WeaselTSF::OnTestKeyDown(ITfContext* pContext,
-                                      WPARAM wParam,
-                                      LPARAM lParam,
-                                      BOOL* pfEaten) {
-  _fTestKeyUpPending = FALSE;
-  if (_fTestKeyDownPending) {
-    *pfEaten = TRUE;
+// Word may test the same key repeatedly. Some editors skip the test or
+// the final notification. Never reuse a result for a different key or field.
+HRESULT WeaselTSF::_DispatchKey(ITfContext* context, WPARAM key, LPARAM data,
+                                BOOL* eaten, bool test, bool up) {
+  if (!eaten)
+    return E_INVALIDARG;
+  *eaten = FALSE;
+  if (!context || !_pThreadMgr || !_keyboardForeground || _IsKeyboardDisabled(context) ||
+      (_isToOpenClose && !_IsKeyboardOpen())) {
+    _ResetKeyState();
+    DiagKeyPassthrough(L"inactive-context-or-closed");
     return S_OK;
   }
-  _ProcessKeyEvent(wParam, lParam, pfEaten);
-  _UpdateComposition(pContext);
-  if (*pfEaten)
-    _fTestKeyDownPending = TRUE;
-  return S_OK;
-}
-
-STDMETHODIMP WeaselTSF::OnKeyDown(ITfContext* pContext,
-                                  WPARAM wParam,
-                                  LPARAM lParam,
-                                  BOOL* pfEaten) {
-  _fTestKeyUpPending = FALSE;
-  if (_fTestKeyDownPending) {
-    _fTestKeyDownPending = FALSE;
-    *pfEaten = TRUE;
-  } else {
-    _ProcessKeyEvent(wParam, lParam, pfEaten);
-    _UpdateComposition(pContext);
-  }
-  return S_OK;
-}
-
-STDMETHODIMP WeaselTSF::OnTestKeyUp(ITfContext* pContext,
-                                    WPARAM wParam,
-                                    LPARAM lParam,
-                                    BOOL* pfEaten) {
-  _fTestKeyDownPending = FALSE;
-  if (_fTestKeyUpPending) {
-    *pfEaten = TRUE;
+  if (_testedContext == context && _testedKey == key &&
+      _testedData == data && _testedUp == up) {
+    if (!test)
+      _testedContext.Release();
+    *eaten = TRUE;
     return S_OK;
   }
-  _ProcessKeyEvent(wParam, lParam, pfEaten);
-  _UpdateComposition(pContext);
-  if (*pfEaten)
-    _fTestKeyUpPending = TRUE;
+  _testedContext.Release();
+  if (!_EnsureServerConnected()) {
+    DiagKeyPassthrough(L"no-server");
+    return S_OK;
+  }
+
+  _ProcessKeyEvent(key, data, eaten);
+  if (test && *eaten) {
+    _testedContext = context;
+    _testedKey = key;
+    _testedData = data;
+    _testedUp = up;
+  }
+  if (test || !up || !_async_edit)
+    _UpdateComposition(context);
   return S_OK;
 }
 
-STDMETHODIMP WeaselTSF::OnKeyUp(ITfContext* pContext,
-                                WPARAM wParam,
-                                LPARAM lParam,
-                                BOOL* pfEaten) {
-  _fTestKeyDownPending = FALSE;
-  if (_fTestKeyUpPending) {
-    _fTestKeyUpPending = FALSE;
-    *pfEaten = TRUE;
-  } else {
-    _ProcessKeyEvent(wParam, lParam, pfEaten);
-    if (!_async_edit)
-      _UpdateComposition(pContext);
-  }
-  return S_OK;
+STDMETHODIMP WeaselTSF::OnTestKeyDown(ITfContext* context, WPARAM key,
+                                       LPARAM data, BOOL* eaten) {
+  return _DispatchKey(context, key, data, eaten, true, false);
+}
+
+STDMETHODIMP WeaselTSF::OnKeyDown(ITfContext* context, WPARAM key,
+                                       LPARAM data, BOOL* eaten) {
+  return _DispatchKey(context, key, data, eaten, false, false);
+}
+
+STDMETHODIMP WeaselTSF::OnTestKeyUp(ITfContext* context, WPARAM key,
+                                       LPARAM data, BOOL* eaten) {
+  return _DispatchKey(context, key, data, eaten, true, true);
+}
+
+STDMETHODIMP WeaselTSF::OnKeyUp(ITfContext* context, WPARAM key,
+                                       LPARAM data, BOOL* eaten) {
+  return _DispatchKey(context, key, data, eaten, false, true);
 }
 
 STDMETHODIMP WeaselTSF::OnPreservedKey(ITfContext* pContext,

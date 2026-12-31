@@ -41,6 +41,7 @@ STDMETHODIMP WeaselTSF::OnEndEdit(ITfContext* pContext,
             _EndComposition(pContext, true);
           pRangeComposition->Release();
         }
+        tfSelection.range->Release();
       }
     }
   }
@@ -74,23 +75,23 @@ BOOL WeaselTSF::_InitTextEditSink(com_ptr<ITfDocumentMgr> pDocMgr) {
   com_ptr<ITfSource> pSource;
   BOOL fRet;
 
-  /* clear out any previous sink first */
-  if (_dwTextEditSinkCookie != TF_INVALID_COOKIE) {
-    _pTextEditSinkContext->QueryInterface(&pSource);
-    if (pSource != nullptr) {
-      pSource->UnadviseSink(_dwTextEditSinkCookie);
-      pSource->UnadviseSink(_dwTextLayoutSinkCookie);
-    }
-    _pTextEditSinkContext = nullptr;
-    _dwTextEditSinkCookie = TF_INVALID_COOKIE;
-  }
-  if (pDocMgr == NULL)
+  com_ptr<ITfContext> top;
+  if (pDocMgr && pDocMgr->GetTop(&top) != S_OK)
+    top.Release();
+  if (_pTextEditSinkContext == top)
     return TRUE;
 
-  if (pDocMgr->GetTop(&_pTextEditSinkContext) != S_OK)
-    return FALSE;
-
-  if (_pTextEditSinkContext == NULL)
+  _ResetKeyState();
+  if (_pTextEditSinkContext &&
+      SUCCEEDED(_pTextEditSinkContext->QueryInterface(&pSource))) {
+    if (_dwTextEditSinkCookie != TF_INVALID_COOKIE)
+      pSource->UnadviseSink(_dwTextEditSinkCookie);
+    if (_dwTextLayoutSinkCookie != TF_INVALID_COOKIE)
+      pSource->UnadviseSink(_dwTextLayoutSinkCookie);
+  }
+  _dwTextEditSinkCookie = _dwTextLayoutSinkCookie = TF_INVALID_COOKIE;
+  _pTextEditSinkContext = top;
+  if (!top)
     return TRUE;
 
   fRet = FALSE;

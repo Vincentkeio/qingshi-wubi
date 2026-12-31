@@ -28,8 +28,6 @@ WeaselTSF::WeaselTSF() {
   _dwTextEditSinkCookie = TF_INVALID_COOKIE;
   _dwTextLayoutSinkCookie = TF_INVALID_COOKIE;
   _dwThreadFocusSinkCookie = TF_INVALID_COOKIE;
-  _fTestKeyDownPending = FALSE;
-  _fTestKeyUpPending = FALSE;
 
   _fCUASWorkaroundTested = _fCUASWorkaroundEnabled = FALSE;
 
@@ -98,6 +96,9 @@ STDMETHODIMP WeaselTSF::Activate(ITfThreadMgr* pThreadMgr,
 }
 
 STDMETHODIMP WeaselTSF::Deactivate() {
+  _keyboardForeground = false;
+  _UninitThreadFocusSink();
+  _ResetKeyState();
   m_client.EndSession();
 
   _InitTextEditSink(com_ptr<ITfDocumentMgr>());
@@ -110,8 +111,12 @@ STDMETHODIMP WeaselTSF::Deactivate() {
   _UninitLanguageBar();
 
   _UninitCompartment();
-
-  _UninitThreadMgrEventSink();
+  if (m_refresh_hwnd) {
+    ::SetWindowLongPtrW(m_refresh_hwnd, GWLP_USERDATA, 0);
+    ::DestroyWindow(m_refresh_hwnd);
+    m_refresh_hwnd = nullptr;
+  }
+  _syncPosted = false;
 
   _pThreadMgr = NULL;
 
@@ -128,9 +133,11 @@ STDMETHODIMP WeaselTSF::ActivateEx(ITfThreadMgr* pThreadMgr,
   LoadWeaselLogLevelFromRegistry();
   com_ptr<ITfDocumentMgr> pDocMgrFocus;
   _activateFlags = dwFlags;
+  _keyboardForeground = true;
 
   _pThreadMgr = pThreadMgr;
   _tfClientId = tfClientId;
+  _ReadOpenCloseSetting();
 
   qingshi::diag::Log(L"ActivateEx flags=%s",
                      qingshi::diag::DescribeThreadFlags(dwFlags).c_str());
@@ -161,8 +168,14 @@ STDMETHODIMP WeaselTSF::ActivateEx(ITfThreadMgr* pThreadMgr,
   if (!_InitLanguageBar())
     qingshi::diag::Log(L"ActivateEx: language bar unavailable (continuing)");
 
-  if (!_IsKeyboardOpen())
-    _SetKeyboardOpen(TRUE);
+  if (_isToOpenClose) {
+    DWORD open = 0;
+    if (_GetCompartmentDWORD(open, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE) == S_FALSE)
+      _SetCompartmentDWORD(TRUE, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE);
+    _EnableLanguageBar(_IsKeyboardOpen());
+  } else {
+    _RestoreKeyboardOpen();
+  }
 
   if (!_InitCompartment())
     qingshi::diag::Log(L"ActivateEx: compartment sink unavailable (continuing)");
@@ -190,6 +203,21 @@ LRESULT CALLBACK WeaselTSF::_RefreshWndProc(HWND hwnd,
                         reinterpret_cast<LONG_PTR>(cs->lpCreateParams));
     return TRUE;
   }
+  if (msg == WM_APP + 2) {
+    auto* self = reinterpret_cast<WeaselTSF*>(
+        ::GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    if (self && self->_syncPosted) {
+      self->AddRef();
+      self->_syncPosted = false;
+      if (self->_pThreadMgr && self->_keyboardForeground) {
+        self->_RestoreKeyboardOpen();
+        if (self->_IsKeyboardOpen())
+          self->_UpdateLanguageBar(self->_status);
+      }
+      self->Release();
+    }
+    return 0;
+  }
   if (msg == WM_APP + 1) {
     auto* self = reinterpret_cast<WeaselTSF*>(
         ::GetWindowLongPtrW(hwnd, GWLP_USERDATA));
@@ -203,15 +231,16 @@ LRESULT CALLBACK WeaselTSF::_RefreshWndProc(HWND hwnd,
 void WeaselTSF::_EnsureRefreshWindow() {
   if (m_refresh_hwnd && ::IsWindow(m_refresh_hwnd))
     return;
-  static bool cls_ready = false;
-  if (!cls_ready) {
+  static const bool cls_ready = []() {
     WNDCLASSEXW wc = {sizeof(wc)};
     wc.lpfnWndProc = &WeaselTSF::_RefreshWndProc;
     wc.hInstance = g_hInst;
     wc.lpszClassName = L"QingshiShadowRefresh";
-    ::RegisterClassExW(&wc);
-    cls_ready = true;
-  }
+    return ::RegisterClassExW(&wc) != 0 ||
+           ::GetLastError() == ERROR_CLASS_ALREADY_EXISTS;
+  }();
+  if (!cls_ready)
+    return;
   m_refresh_hwnd =
       ::CreateWindowExW(0, L"QingshiShadowRefresh", L"", 0, 0, 0, 0, 0,
                         HWND_MESSAGE, nullptr, g_hInst, this);
@@ -266,12 +295,24 @@ bool WeaselTSF::_AdjustShadow(int action, size_t index) {
   return true;
 }
 
-STDMETHODIMP WeaselTSF::OnSetThreadFocus() {
+void WeaselTSF::_ReadOpenCloseSetting() {
   std::wstring _ToggleImeOnOpenClose{};
   RegGetStringValue(HKEY_CURRENT_USER, L"Software\\Rime\\weasel",
                     L"ToggleImeOnOpenClose", _ToggleImeOnOpenClose);
   _isToOpenClose = (_ToggleImeOnOpenClose == L"yes");
-  if (m_client.Echo()) {
+}
+
+STDMETHODIMP WeaselTSF::OnSetThreadFocus() {
+  if (!_pThreadMgr)
+    return S_OK;
+  _ReadOpenCloseSetting();
+  _RefreshFocusedContext();
+  bool connected = m_client.Echo();
+  if (!connected && ::GetTickCount64() >= _nextConnectAttempt) {
+    _Reconnect();
+    connected = m_client.Echo();
+  }
+  if (connected) {
     m_client.ProcessKeyEvent(0);
     weasel::ResponseParser parser(NULL, NULL, &_status, NULL, &_cand->style());
     bool ok = m_client.GetResponseData(std::ref(parser));
@@ -281,7 +322,9 @@ STDMETHODIMP WeaselTSF::OnSetThreadFocus() {
   return S_OK;
 }
 STDMETHODIMP WeaselTSF::OnKillThreadFocus() {
-  _AbortComposition();
+  _ResetKeyState();
+  if (_pThreadMgr)
+    _AbortComposition();
   return S_OK;
 }
 BOOL WeaselTSF::_InitThreadFocusSink() {
@@ -296,10 +339,11 @@ BOOL WeaselTSF::_InitThreadFocusSink() {
 }
 void WeaselTSF::_UninitThreadFocusSink() {
   com_ptr<ITfSource> pSource;
-  if (FAILED(_pThreadMgr->QueryInterface(&pSource)))
+  if (_dwThreadFocusSinkCookie == TF_INVALID_COOKIE || !_pThreadMgr)
     return;
-  if (FAILED(pSource->UnadviseSink(_dwThreadFocusSinkCookie)))
-    return;
+  if (SUCCEEDED(_pThreadMgr->QueryInterface(&pSource)))
+    pSource->UnadviseSink(_dwThreadFocusSinkCookie);
+  _dwThreadFocusSinkCookie = TF_INVALID_COOKIE;
 }
 
 STDMETHODIMP WeaselTSF::OnActivated(REFCLSID clsid,
@@ -321,7 +365,8 @@ STDMETHODIMP WeaselTSF::OnActivated(REFCLSID clsid,
 
 void WeaselTSF::_Reconnect() {
   m_client.Disconnect();
-  m_client.Connect(NULL);
+  if (!m_client.Connect(NULL))
+    return;
   m_client.StartSession();
   weasel::ResponseParser parser(NULL, NULL, &_status, NULL, &_cand->style());
   bool ok = m_client.GetResponseData(std::ref(parser));
@@ -334,6 +379,14 @@ bool WeaselTSF::_EnsureServerConnected() {
   if (m_client.Echo())
     return true;
 
+  // Reattach to a live session even when the host cannot inspect the
+  // installation directory. Launch/retry only if this fast path fails.
+  if (::GetTickCount64() < _nextConnectAttempt)
+    return false;
+  _Reconnect();
+  if (m_client.Echo())
+    return true;
+
   // 卸载时启动脚本会被先删掉，卸载完成后 WeaselRoot 也会被删。
   // 这种情况下没有任何可恢复的路径，必须立刻放行按键：否则下面那段
   // 同步重试会为**每一次按键**阻塞 4 秒，整台机器表现为卡死，
@@ -343,12 +396,6 @@ bool WeaselTSF::_EnsureServerConnected() {
     return false;
   const std::wstring launcher = dir + L"\\start_service.bat";
   if (::GetFileAttributesW(launcher.c_str()) == INVALID_FILE_ATTRIBUTES)
-    return false;
-
-  // 上一次连接尝试刚失败过：给一个冷却窗口，避免连续按键把调用方的
-  // UI 线程反复卡住（服务真挂了的时候，按键应当尽快放行给应用）。
-  const ULONGLONG now = ::GetTickCount64();
-  if (now < _nextConnectAttempt)
     return false;
 
   const auto count_server_process = []() -> int {

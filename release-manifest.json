@@ -1,26 +1,27 @@
 {
-  "version": "2.1.0",
+  "version": "2.1.2",
   "status": "stable",
   "installer": {
     "name": "QingshiSetup.exe",
-    "size": 24019354,
-    "sha256": "c7cbb5b924bd7a9f273493d054071dc4da1140cb6626173fe5576b29e0d443d8"
+    "size": 24021824,
+    "sha256": "1b61dfb330fdfa7a646b0d9996a045a8f9c0caee0fc5779fc2e068b57efe8118"
   },
   "settings": {
     "size": 2246230,
-    "sha256": "b90ef3d7dd26900dbc68c12e6a2a4a6d1b18d6245c2ac9d23a5252b9e0851bf6"
+    "sha256": "4fa7fe46518619104bab634ec69ff6faa9930a8510a7a48e80a4c6967e2a0dad"
   },
   "changes": [
-    "重新布局原生设置中心，支持键盘导航、未保存提示和窗口缩放后的滚动位置校正",
-    "九套候选窗主题可直接对比，预览随字体、字号、圆角和排布变化",
-    "词条和编码合并编辑，应用时保存并检测外部修改，避免无关的服务重启",
-    "无有效词条时保留原码表，部署失败可重试"
+    "修复 Word 和部分编辑器恢复键盘状态时意外切换英文的问题，保留手动选择的中英文模式",
+    "在同一次编辑中写入候选字。宿主提前结束输入时，仅清理仍与原编码匹配的临时文本，避免字母残留。",
+    "切换编辑上下文时更新焦点监听，避免重复按键测试影响下一次输入",
+    "恢复焦点时重新检查服务连接，区分输入框禁用、服务不可用和英文模式"
   ],
   "validation": {
     "automated_tests": "74 passed",
     "payload_checksums": "87 passed",
-    "packaged_ui": "Verified settings startup via --wizard and the installer and uninstaller preview windows.",
-    "engine_and_data": "Tray update check rebuilt with product version 2.1.0. All other runtime files outside settings and all dictionaries match v2.0.3.",
-    "installation": "No live installation or IME activation tested."
+    "tsf_focus": "21 passed on both the built DLL and the installed DLL, including 20 repeated rapid commits with document readback.",
+    "engine_and_data": "Only weaselx64.dll and WeaselServer.exe changed outside settings versus 2.1.0.",
+    "installation": "Local upgrade from 2.1.1 verified. Custom phrases and configuration preserved.",
+    "word": "15 Chinese commits verified by reading back text in a separate Word document across three rounds of focus and first-character tests."
   }
 }

@@ -2,7 +2,7 @@
 
 ## 本地构建
 
-v2.1.2 面向 Windows 10/11 x64。设置中心与安装器的版本号在 `gui/qingshi_version.py` 维护。发布时还需同步 weasel/include/QingshiVersion.h 并重新编译 WeaselServer。修改输入组件后需同时重编 WeaselTSF。`QingshiSetup.exe` 是独立单文件安装包，内含设置中心及输入法运行时。安装与卸载共用同一程序入口。日常设置使用运行时目录中独立的 `settings/QingshiSettings.exe`，避免每次解压安装包。
+v2.1.3 面向 Windows 10/11 x64。设置中心与安装器的版本号在 `gui/qingshi_version.py` 维护。发布时还需同步 weasel/include/QingshiVersion.h 并重新编译 WeaselServer。修改输入组件后需同时重编 WeaselTSF。`QingshiSetup.exe` 是独立单文件安装包，内含设置中心及输入法运行时。安装与卸载共用同一程序入口。日常设置使用运行时目录中独立的 `settings/QingshiSettings.exe`，避免每次解压安装包。
 
 ## 获取源码
 
@@ -28,7 +28,7 @@ cd qingshi-wubi
 
 ## 输入焦点回归测试
 
-在 x64 Native Tools 命令提示符中，从项目根目录运行以下命令。需要正在运行的青石服务、默认中文、Shift 切换、关闭全局英文模式和默认的键盘开关策略。测试程序直接加载指定 DLL，在本进程的 TSF 文档中调用按键接口，不注册 DLL，也不向其他窗口发送按键。
+在 x64 Native Tools 命令提示符中，从项目根目录运行以下命令。需要正在运行的青石服务、五笔 86 默认中文和默认词序（K、KK、L、LL）、Shift 切换、关闭全局英文模式和默认的键盘开关策略。测试程序直接加载指定 DLL，在本进程的 TSF 文档中调用按键接口，不注册 DLL，也不向其他窗口发送按键。
 
 ```bat
 cl /EHsc /std:c++17 /utf-8 tests\tsf_focus.cpp user32.lib ole32.lib oleaut32.lib uuid.lib

@@ -1,27 +1,24 @@
 {
-  "version": "2.1.2",
+  "version": "2.1.3",
   "status": "stable",
   "installer": {
     "name": "QingshiSetup.exe",
-    "size": 24021824,
-    "sha256": "1b61dfb330fdfa7a646b0d9996a045a8f9c0caee0fc5779fc2e068b57efe8118"
+    "size": 24022398,
+    "sha256": "a0d454d52fef10d0fe4e653a9684b6b5dc14c6c2845fd98c047e4ea162aeadf1"
   },
   "settings": {
     "size": 2246230,
-    "sha256": "4fa7fe46518619104bab634ec69ff6faa9930a8510a7a48e80a4c6967e2a0dad"
+    "sha256": "de3695e9a434547b48adedbc161b2d4acf1af30aa9591b77995629cdb172c3ed"
   },
   "changes": [
-    "修复 Word 和部分编辑器恢复键盘状态时意外切换英文的问题，保留手动选择的中英文模式",
-    "在同一次编辑中写入候选字。宿主提前结束输入时，仅清理仍与原编码匹配的临时文本，避免字母残留。",
-    "切换编辑上下文时更新焦点监听，避免重复按键测试影响下一次输入",
-    "恢复焦点时重新检查服务连接，区分输入框禁用、服务不可用和英文模式"
+    "修复部分输入框在预检和正式按键参数不同、松键标记缺失时把一次字母输入处理两次的问题。",
+    "保留真正的快速连按，五笔 86 单按 K、L 分别为中、国，连按 KK、LL 分别为吕、男。"
   ],
   "validation": {
     "automated_tests": "74 passed",
     "payload_checksums": "87 passed",
-    "tsf_focus": "21 passed on both the built DLL and the installed DLL, including 20 repeated rapid commits with document readback.",
-    "engine_and_data": "Only weaselx64.dll and WeaselServer.exe changed outside settings versus 2.1.0.",
-    "installation": "Local upgrade from 2.1.1 verified. Custom phrases and configuration preserved.",
-    "word": "15 Chinese commits verified by reading back text in a separate Word document across three rounds of focus and first-character tests."
+    "tsf_focus": "31 passed on the built and installed DLLs. Six single-key tests reproduced the doubled-code candidate on 2.1.2. Tested in an isolated TSF document, not a live WeChat search field.",
+    "engine_and_data": "Outside settings, only weaselx64.dll and WeaselServer.exe changed versus 2.1.2.",
+    "installation": "Upgraded from 2.1.2. Verified runtime files, registered DLL, custom phrases and settings."
   }
 }

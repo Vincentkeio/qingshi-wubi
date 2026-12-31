@@ -168,8 +168,14 @@ HRESULT WeaselTSF::_DispatchKey(ITfContext* context, WPARAM key, LPARAM data,
     DiagKeyPassthrough(L"inactive-context-or-closed");
     return S_OK;
   }
-  if (_testedContext == context && _testedKey == key &&
-      _testedData == data && _testedUp == up) {
+  // A host may rebuild lParam between TestKeyDown and KeyDown. For
+  // letters the virtual key identifies the key even if the scan code,
+  // repeat count or previous-state bit changed. Keep the full comparison
+  // for keys like left/right Shift that depend on the scan code.
+  const bool letter = key >= 'A' && key <= 'Z';
+  if (_testedContext && _testedKey == key && _testedUp == up &&
+      (letter || _testedData == data) &&
+      (_testedContext == context || _testedContext.IsEqualObject(context))) {
     if (!test)
       _testedContext.Release();
     *eaten = TRUE;
@@ -181,7 +187,11 @@ HRESULT WeaselTSF::_DispatchKey(ITfContext* context, WPARAM key, LPARAM data,
     return S_OK;
   }
 
-  _ProcessKeyEvent(key, data, eaten);
+  // The TSF callback identifies the direction. A synthesized KeyUp may
+  // still carry the key-down flags, which would type the letter twice.
+  KeyInfo info(data);
+  info.isKeyUp = up;
+  _ProcessKeyEvent(key, static_cast<UINT32>(info), eaten);
   if (test && *eaten) {
     _testedContext = context;
     _testedKey = key;

@@ -8,6 +8,7 @@
 #include <atlcomcli.h>
 #include <cstdio>
 #include <cstdlib>
+#include <initializer_list>
 
 #define CHECK(call) do { HRESULT result = (call); if (FAILED(result)) { \
   printf("FAIL %d %s: %08lx\n", __LINE__, #call, result); exit(2); } } while(0)
@@ -80,6 +81,7 @@ struct TestHost final : ITfThreadMgr, ITfKeystrokeMgr {
 struct Readback final : ITfEditSession {
   ITfContext* ctx;
   int count = -1;
+  wchar_t last = 0;
   explicit Readback(ITfContext* context) : ctx(context) {}
   STDMETHODIMP QueryInterface(REFIID iid, void** out) override {
     *out = nullptr;
@@ -96,9 +98,10 @@ struct Readback final : ITfEditSession {
     CHECK(ctx->GetStart(ec, &start));
     CHECK(ctx->GetEnd(ec, &end));
     CHECK(start->ShiftEndToRange(ec, end, TF_ANCHOR_END));
-    wchar_t buffer[32]{};
+    wchar_t buffer[64]{};
     ULONG length = 0;
-    CHECK(start->GetText(ec, 0, buffer, 32, &length));
+    CHECK(start->GetText(ec, 0, buffer, 64, &length));
+    if (length) last = buffer[length - 1];
     for (ULONG i = 0; i < length; ++i)
       if (buffer[i] < 0x4e00 || buffer[i] > 0x9fff)
         return S_FALSE;
@@ -185,6 +188,48 @@ int wmain(int argc, wchar_t** argv) {
   CHECK(owner->TerminateComposition(nullptr));
   key(VK_ESCAPE, ctx);
   expect("cancel after external termination", started && textLength() == 22);
+  // Default Wubi86. Check the real committed character, not just whether
+  // the key was eaten. Synthetic hosts may rebuild lParam between callbacks.
+  auto commitMatches = [&](wchar_t expected) {
+    bool selected = key(VK_SPACE, ctx);
+    Readback read(ctx);
+    HRESULT hr = E_FAIL;
+    CHECK(ctx->RequestEditSession(id, &read, TF_ES_SYNC | TF_ES_READ, &hr));
+    CHECK(hr);
+    if (selected && read.last != expected) {
+      if ((expected == L'中' && read.last == L'吕') ||
+          (expected == L'国' && read.last == L'男'))
+        printf("single letter produced the doubled-code candidate\n");
+    }
+    return selected && read.last == expected;
+  };
+  BOOL eaten = FALSE;
+  for (UINT vk : {'K', 'L'}) {
+    const wchar_t single = vk == 'K' ? L'中' : L'国';
+    const wchar_t twice = vk == 'K' ? L'吕' : L'男';
+    key(vk, ctx, true);
+    CHECK(keys->OnKeyDown(ctx, vk, 1, &eaten));
+    expect(vk == 'K' ? "K / rebuilt lParam" : "L / rebuilt lParam",
+           commitMatches(single));
+    CHECK(keys->OnTestKeyDown(ctx, vk, 0, &eaten));
+    key(vk, ctx, true);
+    key(vk, ctx);
+    expect(vk == 'K' ? "K / repeated test" : "L / repeated test",
+           commitMatches(single));
+    key(vk, ctx);
+    CHECK(keys->OnKeyUp(ctx, vk, 1, &eaten));
+    expect(vk == 'K' ? "K / missing release flag" : "L / missing release flag",
+           commitMatches(single));
+    for (int i = 0; i < 2; ++i) {
+      key(vk, ctx, true);
+      key(vk, ctx);
+      key(vk, ctx, false, true);
+    }
+    expect(vk == 'K' ? "intentional KK" : "intentional LL", commitMatches(twice));
+    key(vk, ctx);
+    key(vk, ctx);
+    expect(vk == 'K' ? "direct KK" : "direct LL", commitMatches(twice));
+  }
   expect("initial Chinese letter", key('G', ctx));
   key(VK_ESCAPE, ctx);
   set(open, host, 0);

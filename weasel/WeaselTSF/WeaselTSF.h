@@ -7,6 +7,7 @@
 class CCandidateList;
 class CLangBarItemButton;
 class CCompartmentEventSink;
+struct PendingResponse;
 
 class WeaselTSF : public ITfTextInputProcessorEx,
                   public ITfThreadMgrEventSink,
@@ -16,7 +17,6 @@ class WeaselTSF : public ITfTextInputProcessorEx,
                   public ITfCompositionSink,
                   public ITfThreadFocusSink,
                   public ITfActiveLanguageProfileNotifySink,
-                  public ITfEditSession,
                   public ITfDisplayAttributeProvider {
  public:
   WeaselTSF();
@@ -83,9 +83,6 @@ class WeaselTSF : public ITfTextInputProcessorEx,
   /* ITfCompositionSink */
   STDMETHODIMP OnCompositionTerminated(TfEditCookie ecWrite,
                                        ITfComposition* pComposition);
-
-  /* ITfEditSession */
-  STDMETHODIMP DoEditSession(TfEditCookie ec);
 
   /* ITfActiveLanguageProfileNotifySink */
   STDMETHODIMP OnActivated(REFCLSID clsid,
@@ -176,6 +173,10 @@ class WeaselTSF : public ITfTextInputProcessorEx,
   DWORD _dwThreadFocusSinkCookie;
 
   BOOL _InitTextEditSink(com_ptr<ITfDocumentMgr> pDocMgr);
+  void _LeavePreviousContext(ITfContext* next);
+  friend class CResponseEditSession;
+  HRESULT _ApplyResponse(TfEditCookie ec, com_ptr<ITfContext> target,
+                         const PendingResponse& response);
 
   BOOL _InitKeyEventSink();
   void _UninitKeyEventSink();
@@ -230,6 +231,7 @@ class WeaselTSF : public ITfTextInputProcessorEx,
   std::wstring _editSessionText;
 
   com_ptr<CCompartmentEventSink> _pKeyboardCompartmentSink;
+  com_ptr<CCompartmentEventSink> _disabledSink;
   com_ptr<CCompartmentEventSink> _pConvertionCompartmentSink;
 
   com_ptr<ITfComposition> _pComposition;
@@ -268,7 +270,7 @@ class WeaselTSF : public ITfTextInputProcessorEx,
 
   // guidatom for the display attibute.
   TfGuidAtom _gaDisplayAttributeInput;
-  BOOL _async_edit = false;
+  std::weak_ptr<PendingResponse> _pendingResponse;
   BOOL _committed = false;
   BOOL _isToOpenClose = false;
   std::shared_ptr<weasel::Context> _pendingUIContext;

@@ -1,5 +1,6 @@
 #pragma once
 #include <WeaselIPC.h>
+#include <CandidateOrders.h>
 #include <WeaselUI.h>
 #include <map>
 #include <mutex>
@@ -176,8 +177,6 @@ class RimeWithWeaselHandler : public weasel::RequestHandler {
   std::set<std::string> m_shadow_loaded;            // 已从磁盘读过的方案
   // 最近一次交给 UI 的顺序：显示位置 → 原始索引。选择/高亮时换回去，
   // 否则用户按 1 选中的会是重排前的第一个候选。
-  std::map<RimeSessionId, std::vector<int>> m_page_order;
-  std::map<RimeSessionId, std::string> m_page_code;
+  qingshi::CandidateOrders m_page_order;
   std::mutex m_shadow_mutex;
-  std::mutex m_page_mutex;
 };

@@ -42,13 +42,21 @@ bool ConvertKeyEvent(UINT vkey,
   }
 
   const int buf_len = 8;
-  static WCHAR buf[buf_len];
-  static BYTE table[256];
+  WCHAR buf[buf_len]{};
+  BYTE table[256];
   // 清除Ctrl、Alt鍵狀態，以令ToUnicodeEx()返回字符
   memcpy(table, keyState, sizeof(table));
   table[VK_CONTROL] = 0;
   table[VK_MENU] = 0;
-  int ret = ToUnicodeEx(vkey, UINT(kinfo), table, buf, buf_len, 0, NULL);
+  // ToUnicodeEx expects a scan code, not the entire message lParam.
+  // The TSF callback already supplies the release direction. Translate the
+  // character without consuming the host layout's pending dead key.
+  const HKL layout = GetKeyboardLayout(0);
+  const UINT scan = kinfo.scanCode ? kinfo.scanCode
+                                   : MapVirtualKeyExW(vkey, MAPVK_VK_TO_VSC, layout);
+  constexpr UINT kPreserveKeyboardState = 1u << 2;
+  int ret = ToUnicodeEx(vkey, scan, table, buf, buf_len,
+                        kPreserveKeyboardState, layout);
   if (ret == 1) {
     result.keycode = UINT(buf[0]);
     return true;

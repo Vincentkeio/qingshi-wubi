@@ -260,6 +260,7 @@ void RimeWithWeaselHandler::Finalize() {
   m_active_session = 0;
   m_disabled = true;
   m_session_status_map.clear();
+  m_page_order.Reset();
   LOG(INFO) << "Finalizing la rime.";
   rime_api->finalize();
 }
@@ -325,15 +326,18 @@ DWORD RimeWithWeaselHandler::AddSession(LPWSTR buffer, EatLine eat) {
 }
 
 DWORD RimeWithWeaselHandler::RemoveSession(WeaselSessionId ipc_id) {
-  if (m_ui)
+  if (m_ui && m_active_session == ipc_id)
     m_ui->Hide();
   if (m_disabled)
     return 0;
   DLOG(INFO) << "Remove session: session_id = " << to_session_id(ipc_id);
   // TODO: force committing? otherwise current composition would be lost
-  rime_api->destroy_session(to_session_id(ipc_id));
+  const auto session_id = to_session_id(ipc_id);
+  m_page_order.Clear(session_id);
+  rime_api->destroy_session(session_id);
   m_session_status_map.erase(ipc_id);
-  m_active_session = 0;
+  if (m_active_session == ipc_id)
+    m_active_session = 0;
   return 0;
 }
 
@@ -491,37 +495,17 @@ BOOL RimeWithWeaselHandler::ProcessKeyEvent(KeyEvent keyEvent,
   // 重排只改了交给客户端的候选数组，引擎内部的顺序没变：空格上屏的是内部
   // 第一个候选、数字键选的也是内部序号。不在这里换一次，用户按 1 拿到的是
   // 重排前的那一个 —— 显示和实际选中的不一致，比不排序更糟。
-  if (!(keyEvent.mask & ibus::Modifier::RELEASE_MASK)) {
-    std::vector<int> order;
-    {
-      std::lock_guard<std::mutex> lock(m_page_mutex);
-      auto it = m_page_order.find(session_id);
-      if (it != m_page_order.end() && it->second.size() > 1)
-        order = it->second;
+  size_t picked = 0;
+  if (plain_key && m_page_order.Resolve(session_id, keyEvent.keycode, picked)) {
+    if (rime_api->select_candidate_on_current_page(session_id, picked)) {
+      _Respond(ipc_id, eat);
+      _UpdateUI(ipc_id);
+      m_active_session = ipc_id;
+      return TRUE;
     }
-    if (!order.empty()) {
-      const uint32_t kc = keyEvent.keycode;
-      const bool plain =
-          !(keyEvent.mask & (ibus::Modifier::SHIFT_MASK |
-                             ibus::Modifier::CONTROL_MASK |
-                             (1 << 3)));  // 1<<3 = Alt
-      size_t picked = static_cast<size_t>(-1);
-      if (plain && kc >= '1' && kc <= '9') {
-        const size_t idx = kc - '1';
-        if (idx < order.size())
-          picked = static_cast<size_t>(order[idx]);
-      } else if (plain && kc == 0x20) {
-        picked = static_cast<size_t>(order[0]);  // 空格 = 上屏界面上第一个
-      }
-      if (picked != static_cast<size_t>(-1)) {
-        ShadowTrace("[key] select display->orig %zu", picked);
-        rime_api->select_candidate_on_current_page(session_id, picked);
-        _Respond(ipc_id, eat);
-        _UpdateUI(ipc_id);
-        m_active_session = ipc_id;
-        return TRUE;
-      }
-    }
+    // The engine has already closed or changed the menu. Let it process
+    // the key normally instead of swallowing a space or digit.
+    m_page_order.Clear(session_id);
   }
 
   Bool handled = rime_api->process_key(session_id, keyEvent.keycode,
@@ -557,6 +541,7 @@ void RimeWithWeaselHandler::CommitComposition(WeaselSessionId ipc_id) {
   DLOG(INFO) << "Commit composition: ipc_id = " << ipc_id;
   if (m_disabled)
     return;
+  m_page_order.Clear(to_session_id(ipc_id));
   rime_api->commit_composition(to_session_id(ipc_id));
   _UpdateUI(ipc_id);
   m_active_session = ipc_id;
@@ -566,6 +551,7 @@ void RimeWithWeaselHandler::ClearComposition(WeaselSessionId ipc_id) {
   DLOG(INFO) << "Clear composition: ipc_id = " << ipc_id;
   if (m_disabled)
     return;
+  m_page_order.Clear(to_session_id(ipc_id));
   rime_api->clear_composition(to_session_id(ipc_id));
   _UpdateUI(ipc_id);
   m_active_session = ipc_id;
@@ -717,15 +703,18 @@ void RimeWithWeaselHandler::_GetCandidateInfo(CandidateInfo& cinfo,
   cinfo.candies.resize(ctx.menu.num_candidates);
   cinfo.comments.resize(ctx.menu.num_candidates);
   cinfo.labels.resize(ctx.menu.num_candidates);
+  const size_t key_count =
+      ctx.menu.select_keys ? std::strlen(ctx.menu.select_keys) : 0;
   for (int i = 0; i < ctx.menu.num_candidates; ++i) {
     cinfo.candies[i].str = escape_string(u8tow(ctx.menu.candidates[i].text));
     if (ctx.menu.candidates[i].comment) {
       cinfo.comments[i].str =
           escape_string(u8tow(ctx.menu.candidates[i].comment));
     }
-    if (RIME_STRUCT_HAS_MEMBER(ctx, ctx.select_labels) && ctx.select_labels) {
+    if (RIME_STRUCT_HAS_MEMBER(ctx, ctx.select_labels) && ctx.select_labels &&
+        ctx.select_labels[i]) {
       cinfo.labels[i].str = escape_string(u8tow(ctx.select_labels[i]));
-    } else if (ctx.menu.select_keys) {
+    } else if (static_cast<size_t>(i) < key_count) {
       cinfo.labels[i].str =
           escape_string(std::wstring(1, ctx.menu.select_keys[i]));
     } else {
@@ -1041,12 +1030,7 @@ void RimeWithWeaselHandler::_LoadShadowForSession(RimeSessionId session_id,
 
 size_t RimeWithWeaselHandler::_ToOriginalIndex(WeaselSessionId ipc_id,
                                                size_t display_index) {
-  const RimeSessionId session_id = to_session_id(ipc_id);
-  std::lock_guard<std::mutex> lock(m_page_mutex);
-  auto it = m_page_order.find(session_id);
-  if (it != m_page_order.end() && display_index < it->second.size())
-    return static_cast<size_t>(it->second[display_index]);
-  return display_index;
+  return m_page_order.Original(to_session_id(ipc_id), display_index);
 }
 
 bool RimeWithWeaselHandler::ReloadConfig() {
@@ -1105,8 +1089,7 @@ bool RimeWithWeaselHandler::ReloadConfig() {
     m_shadow_loaded.clear();
     m_shadow.clear();
   }
-  m_page_order.clear();
-  m_page_code.clear();
+  m_page_order.Reset();
 
   for (auto& pair : m_session_status_map) {
     SessionStatus& status = pair.second;
@@ -1145,13 +1128,7 @@ bool RimeWithWeaselHandler::AdjustShadow(int action,
   }
 
   // 界面上看到的序号是重排后的，先换回引擎里的原始索引。
-  size_t original = index;
-  {
-    std::lock_guard<std::mutex> lock(m_page_mutex);
-    auto order_it = m_page_order.find(session_id);
-    if (order_it != m_page_order.end() && index < order_it->second.size())
-      original = static_cast<size_t>(order_it->second[index]);
-  }
+  const size_t original = m_page_order.Original(session_id, index);
 
   RIME_STRUCT(RimeStatus, status);
   std::string schema_id;
@@ -1470,12 +1447,7 @@ bool RimeWithWeaselHandler::_Respond(WeaselSessionId ipc_id, EatLine eat) {
       }
       const std::string probe_code = _CurrentCode(ctx);
       _LoadShadowForSession(session_id, probe_schema);
-      const std::vector<int> order = _ApplyShadow(probe_schema, probe_code, ctx);
-      {
-        std::lock_guard<std::mutex> lock(m_page_mutex);
-        m_page_order[session_id] = order;
-        m_page_code[session_id] = probe_code;
-      }
+      auto order = _ApplyShadow(probe_schema, probe_code, ctx);
       {
         std::lock_guard<std::mutex> lock(m_shadow_mutex);
         auto it = m_shadow.find(probe_schema);
@@ -1486,7 +1458,10 @@ bool RimeWithWeaselHandler::_Respond(WeaselSessionId ipc_id, EatLine eat) {
                     it == m_shadow.end() ? 0 : it->second.size(),
                     order.size());
       }
+      m_page_order.Update(session_id, std::move(order), ctx.menu.select_keys);
       _GetCandidateInfo(cinfo, ctx);
+    } else {
+      m_page_order.Clear(session_id);
     }
     if (is_composing) {
       const auto& preedit = ctx.composition.preedit;
@@ -2198,13 +2173,11 @@ void RimeWithWeaselHandler::_GetContext(Context& weasel_context,
       _LoadShadowForSession(session_id, schema_id);
       const std::string code = _CurrentCode(ctx);
       std::vector<int> order = _ApplyShadow(schema_id, code, ctx);
-      {
-        std::lock_guard<std::mutex> lock(m_page_mutex);
-        m_page_code[session_id] = code;
-        m_page_order[session_id] = std::move(order);
-      }
+      m_page_order.Update(session_id, std::move(order), ctx.menu.select_keys);
       CandidateInfo& cinfo(weasel_context.cinfo);
       _GetCandidateInfo(cinfo, ctx);
+    } else {
+      m_page_order.Clear(session_id);
     }
     rime_api->free_context(&ctx);
   }

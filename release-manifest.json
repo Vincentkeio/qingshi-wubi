@@ -1,24 +1,32 @@
 {
-  "version": "2.1.3",
+  "version": "2.1.5",
   "status": "stable",
   "installer": {
     "name": "QingshiSetup.exe",
-    "size": 24022398,
-    "sha256": "a0d454d52fef10d0fe4e653a9684b6b5dc14c6c2845fd98c047e4ea162aeadf1"
+    "size": 24026432,
+    "sha256": "11451da620313a5c94ad31cd2d502e5f836de48fb49f690a53037850ef0b82d4"
   },
   "settings": {
     "size": 2246230,
-    "sha256": "de3695e9a434547b48adedbc161b2d4acf1af30aa9591b77995629cdb172c3ed"
+    "sha256": "1fd1bceb763391ebc2e6285978c6eb3b319795d63dbe6b40b9751305e53beb55"
   },
   "changes": [
-    "修复部分输入框在预检和正式按键参数不同、松键标记缺失时把一次字母输入处理两次的问题。",
-    "保留真正的快速连按，五笔 86 单按 K、L 分别为中、国，连按 KK、LL 分别为吕、男。"
+    "修复部分输入框重建按键参数、重复预检时，单按逗号或其他标点重复上屏的问题。",
+    "统一处理选词、退格和翻页的按键预检，保留真实连按、长按及多字符标点。",
+    "修正标点键的扫描码转换，避免大写锁定键的模拟事件丢失后影响其他按键。",
+    "修复置顶候选结束后误吞空格或数字的问题，分号、单引号选词按方案和当前候选顺序处理。",
+    "保护短快捷键列表的读取边界，清理已结束的会话，避免后台会话退出干扰前台输入。",
+    "编辑器暂时忙碌时，按顺序保留同一输入框内连续选中的文字，延后刷新候选。",
+    "修复输入框切换、临时禁用和光标移出编码范围后，下一次输入混入残留编码的问题。",
+    "取消输入时先核对临时编码，保留编辑器已经替换的文字。"
   ],
   "validation": {
     "automated_tests": "74 passed",
     "payload_checksums": "87 passed",
-    "tsf_focus": "31 passed on the built and installed DLLs. Six single-key tests reproduced the doubled-code candidate on 2.1.2. Tested in an isolated TSF document, not a live WeChat search field.",
-    "engine_and_data": "Outside settings, only weaselx64.dll and WeaselServer.exe changed versus 2.1.2.",
-    "installation": "Upgraded from 2.1.2. Verified runtime files, registered DLL, custom phrases and settings."
+    "tsf_focus": "74 passed in each of 3 runs before installation and 3 runs with the registered DLL and updated server. The 2.1.4 DLL failed 24 checks. Both 2.1.3 and 2.1.4 reproduced duplicate comma insertion with reconstructed key parameters.",
+    "candidate_orders": "21 standalone assertions passed using in-memory sample menus.",
+    "limitations": "Live WeChat search, chats and Word were not tested. A switch away and back during a read lock without any notification or input in the second context may keep the original composition active.",
+    "engine_and_data": "Only weaselx64.dll and WeaselServer.exe changed outside settings versus 2.1.4.",
+    "installation": "Local upgrade from 2.1.4 verified. Only user.yaml last_build_time changed among backed-up data and configuration files."
   }
 }

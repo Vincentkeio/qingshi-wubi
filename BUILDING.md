@@ -2,7 +2,7 @@
 
 ## 本地构建
 
-v2.1.3 面向 Windows 10/11 x64。设置中心与安装器的版本号在 `gui/qingshi_version.py` 维护。发布时还需同步 weasel/include/QingshiVersion.h 并重新编译 WeaselServer。修改输入组件后需同时重编 WeaselTSF。`QingshiSetup.exe` 是独立单文件安装包，内含设置中心及输入法运行时。安装与卸载共用同一程序入口。日常设置使用运行时目录中独立的 `settings/QingshiSettings.exe`，避免每次解压安装包。
+v2.1.5 面向 Windows 10/11 x64。设置中心与安装器的版本号在 `gui/qingshi_version.py` 维护。发布时还需同步 weasel/include/QingshiVersion.h 并重新编译 WeaselServer。修改输入组件后需同时重编 WeaselTSF。`QingshiSetup.exe` 是独立单文件安装包，内含设置中心及输入法运行时。安装与卸载共用同一程序入口。日常设置使用运行时目录中独立的 `settings/QingshiSettings.exe`，避免每次解压安装包。
 
 ## 获取源码
 
@@ -28,12 +28,18 @@ cd qingshi-wubi
 
 ## 输入焦点回归测试
 
-在 x64 Native Tools 命令提示符中，从项目根目录运行以下命令。需要正在运行的青石服务、五笔 86 默认中文和默认词序（K、KK、L、LL）、Shift 切换、关闭全局英文模式和默认的键盘开关策略。测试程序直接加载指定 DLL，在本进程的 TSF 文档中调用按键接口，不注册 DLL，也不向其他窗口发送按键。
+在 x64 Native Tools 命令提示符中，从项目根目录运行以下命令。需要正在运行的青石服务、五笔 86 默认中文标点、默认翻页键和默认词序（K、KK、L、LL）、Shift 切换、关闭全局英文模式和默认的键盘开关策略。测试程序直接加载指定 DLL，在本进程的 TSF 文档中调用按键接口，不注册 DLL，也不向其他窗口发送按键。
 
 ```bat
 cl /EHsc /std:c++17 /utf-8 tests\tsf_focus.cpp user32.lib ole32.lib oleaut32.lib uuid.lib
 tsf_focus.exe weasel\output\weaselx64.dll
+cl /EHsc /std:c++17 /utf-8 tests\candidate_orders.cpp
+candidate_orders.exe
 ```
+
+按键测试会模拟应用反复预检、重建按键参数、直接派发、长按和延迟写入，检查单次标点、连续标点、退格、翻页、选词与英文直通。候选顺序测试使用内存里的样例，覆盖分号、单引号、数字和空格选词、短候选页、会话隔离及菜单关闭后的按键处理，不写入用户词库。
+
+测试默认使用行内编码。测试会读回临时文档内容，覆盖输入框切换、临时禁用、移动光标、按住按键、编辑器持有读锁和取消时保留宿主改写。未开启行内编码时，改写测试会标为跳过。快速切走又切回的测试显式发送焦点通知，另有一项在第二个文档直接输入以验证上下文隔离。
 
 真实应用另测。升级后完全退出 Word 并重新打开，验证空白文档首字、连续切换文档、在正文和搜索框间切换，以及手动切换英文后再切回五笔。
 

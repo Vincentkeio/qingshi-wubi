@@ -14,7 +14,7 @@ void WeaselTSF::_ResetKeyState() {
 
 // 按键为什么被放行给应用 —— 每秒最多记一条，用来定位"某些程序里打不了字"。
 static void DiagKeyPassthrough(const wchar_t* reason) {
-  static ULONGLONG next_allowed = 0;
+  static thread_local ULONGLONG next_allowed = 0;
   const ULONGLONG now = ::GetTickCount64();
   if (now < next_allowed)
     return;
@@ -54,7 +54,10 @@ void WeaselTSF::_ProcessKeyEvent(WPARAM wParam, LPARAM lParam, BOOL* pfEaten) {
     return;
   }
   weasel::KeyEvent ke;
-  GetKeyboardState(_lpbKeyState);
+  if (!GetKeyboardState(_lpbKeyState)) {
+    *pfEaten = FALSE;
+    return;
+  }
   if (!ConvertKeyEvent(static_cast<UINT>(wParam), lParam, _lpbKeyState, ke)) {
     /* Unknown key event */
     *pfEaten = FALSE;
@@ -106,11 +109,18 @@ void WeaselTSF::_ProcessKeyEvent(WPARAM wParam, LPARAM lParam, BOOL* pfEaten) {
       if (display_index != static_cast<size_t>(-1)) {
         const size_t orig = _cand->display_to_original(display_index);
         m_client.SelectCandidateOnCurrentPage(orig);
+        // Selection only changes the server state. Collect the commit now,
+        // even if the host never sends a key-up after a selection.
+        m_client.ProcessKeyEvent(weasel::KeyEvent(ibus::Select, 0));
         *pfEaten = TRUE;
         return;
       }
     }
 
+    // A host may discard the injected Caps Lock pair. An outstanding
+    // simulation must never cause ordinary keys to bypass the engine.
+    if (ke.keycode != ibus::Caps_Lock)
+      _keyCountToSimulate = 0;
     if (!_keyCountToSimulate)
       *pfEaten = (BOOL)m_client.ProcessKeyEvent(ke);
     if (!*pfEaten && !_keyCountToSimulate)
@@ -155,6 +165,26 @@ STDMETHODIMP WeaselTSF::OnSetFocus(BOOL fForeground) {
   return S_OK;
 }
 
+// Ignore repeat count, transition flags and reconstructed scan codes when
+// matching a TSF test with its delivery. Only a handful of virtual keys
+// actually encode different actions in the scan or extended-key bits.
+static bool SameKeyVariant(WPARAM key, KeyInfo tested, KeyInfo delivered) {
+  switch (key) {
+    case VK_SHIFT:
+      return !tested.scanCode || !delivered.scanCode ||
+             tested.scanCode == delivered.scanCode;
+    case VK_CONTROL:
+    case VK_MENU:
+    case VK_RETURN:
+      return !tested.scanCode || !delivered.scanCode ||
+             tested.isExtended == delivered.isExtended;
+    case VK_PACKET:
+      return tested.scanCode == delivered.scanCode;
+    default:
+      return true;
+  }
+}
+
 // Word may test the same key repeatedly. Some editors skip the test or
 // the final notification. Never reuse a result for a different key or field.
 HRESULT WeaselTSF::_DispatchKey(ITfContext* context, WPARAM key, LPARAM data,
@@ -168,14 +198,12 @@ HRESULT WeaselTSF::_DispatchKey(ITfContext* context, WPARAM key, LPARAM data,
     DiagKeyPassthrough(L"inactive-context-or-closed");
     return S_OK;
   }
-  // A host may rebuild lParam between TestKeyDown and KeyDown. For
-  // letters the virtual key identifies the key even if the scan code,
-  // repeat count or previous-state bit changed. Keep the full comparison
-  // for keys like left/right Shift that depend on the scan code.
-  const bool letter = key >= 'A' && key <= 'Z';
+  _LeavePreviousContext(context);
   if (_testedContext && _testedKey == key && _testedUp == up &&
-      (letter || _testedData == data) &&
+      SameKeyVariant(key, _testedData, data) &&
       (_testedContext == context || _testedContext.IsEqualObject(context))) {
+    // Consume just the tested event. A second delivery with no test is a
+    // new key, even within the same millisecond or during auto-repeat.
     if (!test)
       _testedContext.Release();
     *eaten = TRUE;
@@ -198,8 +226,7 @@ HRESULT WeaselTSF::_DispatchKey(ITfContext* context, WPARAM key, LPARAM data,
     _testedData = data;
     _testedUp = up;
   }
-  if (test || !up || !_async_edit)
-    _UpdateComposition(context);
+  _UpdateComposition(context);
   return S_OK;
 }
 

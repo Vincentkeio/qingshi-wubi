@@ -1,5 +1,7 @@
 #include "stdafx.h"
 #include "WeaselTSF.h"
+#include "Compartment.h"
+#include "QingshiDiag.h"
 
 static BOOL IsRangeCovered(TfEditCookie ec,
                            ITfRange* pRangeTest,
@@ -27,7 +29,7 @@ STDMETHODIMP WeaselTSF::OnEndEdit(ITfContext* pContext,
   /* did the selection change? */
   if (pEditRecord->GetSelectionStatus(&fSelectionChanged) == S_OK &&
       fSelectionChanged) {
-    if (_IsComposing()) {
+    if (_IsComposing() && _pEditSessionContext == pContext) {
       /* if the caret moves out of composition range, stop the composition */
       TF_SELECTION tfSelection;
       ULONG cFetched;
@@ -38,7 +40,7 @@ STDMETHODIMP WeaselTSF::OnEndEdit(ITfContext* pContext,
         ITfRange* pRangeComposition;
         if (_pComposition->GetRange(&pRangeComposition) == S_OK) {
           if (!IsRangeCovered(ecReadOnly, tfSelection.range, pRangeComposition))
-            _EndComposition(pContext, true);
+            _AbortComposition();
           pRangeComposition->Release();
         }
         tfSelection.range->Release();
@@ -71,6 +73,20 @@ STDMETHODIMP WeaselTSF::OnLayoutChange(ITfContext* pContext,
   return S_OK;
 }
 
+void WeaselTSF::_LeavePreviousContext(ITfContext* next) {
+  if (!_pEditSessionContext || _pEditSessionContext == next ||
+      (next && _pEditSessionContext.IsEqualObject(next)))
+    return;
+  // An editor can change document without the thread losing focus.
+  // Retire its partial code before processing any input in the next field.
+  _ResetKeyState();
+  qingshi::diag::Log(L"leave editor composing=%d pending=%d",
+                     _status.composing, !_pendingResponse.expired());
+  if (_status.composing || _IsComposing() || !_pendingResponse.expired())
+    _AbortComposition();
+  _pEditSessionContext.Release();
+}
+
 BOOL WeaselTSF::_InitTextEditSink(com_ptr<ITfDocumentMgr> pDocMgr) {
   com_ptr<ITfSource> pSource;
   BOOL fRet;
@@ -78,7 +94,9 @@ BOOL WeaselTSF::_InitTextEditSink(com_ptr<ITfDocumentMgr> pDocMgr) {
   com_ptr<ITfContext> top;
   if (pDocMgr && pDocMgr->GetTop(&top) != S_OK)
     top.Release();
-  if (_pTextEditSinkContext == top)
+  _LeavePreviousContext(top);
+  if (_pTextEditSinkContext == top ||
+      (top && _pTextEditSinkContext && _pTextEditSinkContext.IsEqualObject(top)))
     return TRUE;
 
   _ResetKeyState();
@@ -90,9 +108,23 @@ BOOL WeaselTSF::_InitTextEditSink(com_ptr<ITfDocumentMgr> pDocMgr) {
       pSource->UnadviseSink(_dwTextLayoutSinkCookie);
   }
   _dwTextEditSinkCookie = _dwTextLayoutSinkCookie = TF_INVALID_COOKIE;
+  if (_disabledSink) {
+    _disabledSink->_Unadvise();
+    _disabledSink.Release();
+  }
   _pTextEditSinkContext = top;
   if (!top)
     return TRUE;
+
+  _disabledSink.Attach(new CCompartmentEventSink([this](REFGUID) {
+    if (_pTextEditSinkContext && _IsKeyboardDisabled(_pTextEditSinkContext)) {
+      _ResetKeyState();
+      if (_status.composing || _IsComposing() || !_pendingResponse.expired())
+        _AbortComposition();
+    }
+    return S_OK;
+  }));
+  _disabledSink->_Advise((IUnknown*)top, GUID_COMPARTMENT_KEYBOARD_DISABLED);
 
   fRet = FALSE;
 
@@ -111,9 +143,5 @@ BOOL WeaselTSF::_InitTextEditSink(com_ptr<ITfDocumentMgr> pDocMgr) {
     } else
       _dwTextLayoutSinkCookie = TF_INVALID_COOKIE;
   }
-  if (fRet == FALSE) {
-    _pTextEditSinkContext = nullptr;
-  }
-
   return fRet;
 }

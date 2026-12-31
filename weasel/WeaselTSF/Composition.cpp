@@ -76,22 +76,41 @@ void WeaselTSF::_StartComposition(TfEditCookie ec, com_ptr<ITfContext> pContext,
 }
 
 /* End Composition */
+// Only erase the exact inline text we wrote. The editor can change the
+// range while an asynchronous cancellation is waiting for write access.
+static void ClearMatchingPreedit(TfEditCookie ec, ITfComposition* composition,
+                                 const std::wstring& expected) {
+  if (expected.empty() || !composition)
+    return;
+  com_ptr<ITfRange> range;
+  if (composition->GetRange(&range) != S_OK || !range)
+    return;
+  std::wstring actual(expected.size() + 1, L'\0');
+  ULONG read = 0;
+  if (range->GetText(ec, 0, &actual[0], static_cast<ULONG>(actual.size()),
+                     &read) != S_OK ||
+      read != expected.size() || actual.compare(0, read, expected) != 0)
+    return;
+  HRESULT hr = range->SetText(ec, 0, L"", 0);
+  if (FAILED(hr))
+    qingshi::diag::Log(L"preedit cleanup hr=0x%08lX", hr);
+}
+
 class CEndCompositionEditSession : public CEditSession {
  public:
   CEndCompositionEditSession(com_ptr<WeaselTSF> pTextService,
                              com_ptr<ITfContext> pContext,
                              com_ptr<ITfComposition> pComposition,
-                             BOOL clear = TRUE)
-      : CEditSession(pTextService, pContext), _clear(clear) {
-    _pComposition = pComposition;
-  }
+                             std::wstring preedit = {})
+      : CEditSession(pTextService, pContext),
+        _pComposition(pComposition), _preedit(std::move(preedit)) {}
 
   /* ITfEditSession */
   STDMETHODIMP DoEditSession(TfEditCookie ec);
 
  private:
   com_ptr<ITfComposition> _pComposition;
-  BOOL _clear;
+  std::wstring _preedit;
 };
 
 STDMETHODIMP CEndCompositionEditSession::DoEditSession(TfEditCookie ec) {
@@ -106,9 +125,7 @@ STDMETHODIMP CEndCompositionEditSession::DoEditSession(TfEditCookie ec) {
   if (_pTextService->_IsCurrentComposition(_pComposition))
     _pTextService->_ClearCompositionDisplayAttributes(ec, _pContext);
 
-  com_ptr<ITfRange> pCompositionRange;
-  if (_clear && _pComposition->GetRange(&pCompositionRange) == S_OK)
-    pCompositionRange->SetText(ec, 0, L"", 0);
+  ClearMatchingPreedit(ec, _pComposition, _preedit);
 
   // Drop ownership before EndComposition(). Some applications notify
   // OnCompositionTerminated synchronously while the old composition ends.
@@ -130,11 +147,17 @@ void WeaselTSF::_EndComposition(com_ptr<ITfContext> pContext,
 
   if (endUI)
     _cand->EndUI();
+  if (!pContext || !pComposition)
+    return;
   if ((pEditSession = new CEndCompositionEditSession(
-           this, pContext, pComposition, clear)) != NULL) {
+           this, pContext, pComposition, clear ? _inlinePreedit : std::wstring())) != NULL) {
     pContext->RequestEditSession(_tfClientId, pEditSession,
                                  TF_ES_ASYNCDONTCARE | TF_ES_READWRITE, &hr);
     pEditSession->Release();
+    // A deferred cleanup owns its original range. Never reuse that
+    // composition with a different context's edit cookie.
+    if (_IsCurrentComposition(pComposition))
+      _FinalizeComposition();
   }
 }
 
@@ -162,6 +185,10 @@ class CGetTextExtentEditSession : public CEditSession {
 };
 
 STDMETHODIMP CGetTextExtentEditSession::DoEditSession(TfEditCookie ec) {
+  if (!_pTextService->_GetThreadMgr() ||
+      (_pComposition && !_pTextService->_IsCurrentComposition(_pComposition)) ||
+      _pTextService->_IsKeyboardDisabled(_pContext))
+    return S_OK;
   // An asynchronous edit session can complete while the snipping overlay owns
   // focus. Never interpret that overlay as the text field's coordinate origin.
   HWND foreground = ::GetForegroundWindow();
@@ -264,7 +291,7 @@ STDMETHODIMP CGetTextExtentEditSession::DoEditSession(TfEditCookie ec) {
 /* Composition Window Handling */
 BOOL WeaselTSF::_UpdateCompositionWindow(com_ptr<ITfContext> pContext) {
   com_ptr<ITfContextView> pContextView;
-  if (pContext->GetActiveView(&pContextView) != S_OK)
+  if (!pContext || pContext->GetActiveView(&pContextView) != S_OK || !pContextView)
     return FALSE;
   com_ptr<CGetTextExtentEditSession> pEditSession;
   pEditSession.Attach(
@@ -273,10 +300,10 @@ BOOL WeaselTSF::_UpdateCompositionWindow(com_ptr<ITfContext> pContext) {
   if (pEditSession == NULL) {
     return FALSE;
   }
-  HRESULT hr;
-  pContext->RequestEditSession(_tfClientId, pEditSession,
-                               TF_ES_ASYNCDONTCARE | TF_ES_READ, &hr);
-  return SUCCEEDED(hr);
+  HRESULT hr = E_FAIL;
+  return SUCCEEDED(pContext->RequestEditSession(
+             _tfClientId, pEditSession, TF_ES_ASYNCDONTCARE | TF_ES_READ, &hr)) &&
+         SUCCEEDED(hr);
 }
 
 void WeaselTSF::_SetCompositionPosition(const RECT& rc) {
@@ -386,24 +413,12 @@ HRESULT WeaselTSF::_CommitText(TfEditCookie ec, com_ptr<ITfContext> context,
     context->SetSelection(ec, 1, &selection);
   }
   if (composition && _IsCurrentComposition(composition)) {
-    CEndCompositionEditSession end(this, context, composition, FALSE);
+    CEndCompositionEditSession end(this, context, composition);
     end.DoEditSession(ec);
   }
   if (endUI)
     _cand->EndUI();
   return S_OK;
-}
-
-void WeaselTSF::_UpdateComposition(com_ptr<ITfContext> pContext) {
-  if (!pContext)
-    return;
-  HRESULT hr = E_FAIL;
-
-  _pEditSessionContext = pContext;
-
-  _pEditSessionContext->RequestEditSession(
-      _tfClientId, this, TF_ES_ASYNCDONTCARE | TF_ES_READWRITE, &hr);
-  _async_edit = !!(hr == TF_S_ASYNC);
 }
 
 /* Composition State */
@@ -427,21 +442,7 @@ STDMETHODIMP WeaselTSF::OnCompositionTerminated(TfEditCookie ecWrite,
     std::wstring expected;
     expected.swap(_inlinePreedit);
     _FinalizeComposition();
-    if (!expected.empty()) {
-      com_ptr<ITfRange> range;
-      if (pComposition->GetRange(&range) == S_OK && range) {
-        std::wstring actual(expected.size() + 1, L'\0');
-        ULONG read = 0;
-        if (range->GetText(ecWrite, 0, &actual[0],
-                           static_cast<ULONG>(actual.size()), &read) == S_OK &&
-            read == expected.size() &&
-            actual.compare(0, read, expected) == 0) {
-          HRESULT hr = range->SetText(ecWrite, 0, L"", 0);
-          if (FAILED(hr))
-            qingshi::diag::Log(L"preedit cleanup hr=0x%08lX", hr);
-        }
-      }
-    }
+    ClearMatchingPreedit(ecWrite, pComposition, expected);
     return S_OK;
   }
 
@@ -452,7 +453,7 @@ STDMETHODIMP WeaselTSF::OnCompositionTerminated(TfEditCookie ecWrite,
 void WeaselTSF::_AbortComposition(bool clear) {
   m_client.ClearComposition();
   _status.composing = false;
-  _async_edit = false;
+  _pendingResponse.reset();
   _hasPendingUI = false;
   _pendingUIContext.reset();
   if (_IsComposing()) {
